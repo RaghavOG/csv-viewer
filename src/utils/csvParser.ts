@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
-import { ColumnType } from '@/types';
+import { ColumnType, TableRow } from '@/types';
+import { DEFAULT_PAGE_SIZE, saveTablePage } from '@/utils/storage';
 
 export interface ParseResult {
   headers: string[];
@@ -331,6 +332,163 @@ export function exportToMarkdown(headers: string[], rows: (string | number | boo
   const separatorLine = `| ${headers.map(() => '---').join(' | ')} |`;
   const rowLines = rows.map((row) => `| ${row.map((c) => String(c ?? '')).join(' | ')} |`);
   return [headerLine, separatorLine, ...rowLines].join('\n');
+}
+
+export interface StreamCSVResult {
+  headers: string[];
+  delimiter: string;
+  totalRows: number;
+  isPaged: boolean;
+  rows: TableRow[];
+}
+
+export interface StreamCSVOptions {
+  tableId: string;
+  pageSize?: number;
+  explicitDelimiter?: string;
+  /** Fired once the first page (or full small file) is ready so the UI can render immediately */
+  onInitialReady?: (info: {
+    headers: string[];
+    delimiter: string;
+    totalRows: number;
+    isPaged: boolean;
+    rows: TableRow[];
+  }) => void;
+  /** Fired periodically as pages flush to IndexedDB */
+  onProgress?: (totalRows: number) => void;
+}
+
+/**
+ * Stream-parse a File in 512 KB chunks with backpressure and flush pages directly to IndexedDB.
+ * Keeps RAM usage bounded regardless of file size (1 GB, 2 GB, 10 GB+ subject to disk quota).
+ */
+export function streamCSVFile(file: File, options: StreamCSVOptions): Promise<StreamCSVResult> {
+  const { tableId, pageSize = DEFAULT_PAGE_SIZE, explicitDelimiter, onInitialReady, onProgress } = options;
+
+  return new Promise((resolve, reject) => {
+    let headers: string[] | null = null;
+    let detectedDelimiter = explicitDelimiter && explicitDelimiter !== 'auto' ? explicitDelimiter : ',';
+    let buffer: TableRow[] = [];
+    let pageIndex = 0;
+    let totalRows = 0;
+    let initialNotified = false;
+
+    const flushPage = async (rowsToFlush: TableRow[]) => {
+      // Only cache page 0 in RAM; subsequent pages go straight to IndexedDB and are dropped from RAM
+      await saveTablePage(tableId, pageIndex, rowsToFlush, pageIndex === 0);
+      pageIndex += 1;
+    };
+
+    Papa.parse<unknown[]>(file, {
+      chunkSize: 512 * 1024, // 512 KB chunks — never loads the entire file into a JS string
+      skipEmptyLines: 'greedy',
+      dynamicTyping: true,
+      delimiter: explicitDelimiter && explicitDelimiter !== 'auto' ? explicitDelimiter : undefined,
+      chunk: async (results, parser) => {
+        parser.pause();
+        try {
+          if (results.meta?.delimiter) {
+            detectedDelimiter = results.meta.delimiter;
+          }
+
+          const validRows = (results.data || []).filter(
+            (r): r is TableRow =>
+              Array.isArray(r) && r.length > 0 && r.some((c) => c !== null && c !== '')
+          );
+
+          if (validRows.length > 0) {
+            let startIdx = 0;
+            if (!headers) {
+              const rawHeader = validRows[0];
+              headers = rawHeader.map((h, i) => {
+                const clean = String(h ?? '').replace(/^\uFEFF/, '').trim();
+                return clean || `Column ${i + 1}`;
+              });
+              startIdx = 1;
+            }
+
+            for (let i = startIdx; i < validRows.length; i++) {
+              buffer.push(validRows[i] as TableRow);
+              totalRows += 1;
+
+              if (buffer.length >= pageSize) {
+                const pageRows = buffer.slice(0, pageSize);
+                buffer = buffer.slice(pageSize);
+                await flushPage(pageRows);
+
+                if (!initialNotified && headers) {
+                  initialNotified = true;
+                  onInitialReady?.({
+                    headers,
+                    delimiter: detectedDelimiter,
+                    totalRows,
+                    isPaged: true,
+                    rows: [],
+                  });
+                } else {
+                  onProgress?.(totalRows);
+                }
+              }
+            }
+          }
+
+          // Yield to the main thread so pan/zoom/scroll stays responsive
+          await new Promise((r) => setTimeout(r, 0));
+          parser.resume();
+        } catch (err) {
+          parser.abort();
+          reject(err);
+        }
+      },
+      complete: async () => {
+        try {
+          const finalHeaders = headers ?? ['Col 1', 'Col 2'];
+
+          if (pageIndex === 0) {
+            // Small file (<= pageSize rows): keep in memory directly for instant joins/diffs
+            const smallRows = buffer.length > 0 ? buffer : headers ? [] : [['', '']];
+            if (!initialNotified) {
+              initialNotified = true;
+              onInitialReady?.({
+                headers: finalHeaders,
+                delimiter: detectedDelimiter,
+                totalRows: smallRows.length,
+                isPaged: false,
+                rows: smallRows,
+              });
+            }
+            resolve({
+              headers: finalHeaders,
+              delimiter: detectedDelimiter,
+              totalRows: smallRows.length,
+              isPaged: false,
+              rows: smallRows,
+            });
+            return;
+          }
+
+          if (buffer.length > 0) {
+            await flushPage(buffer);
+            buffer = [];
+          }
+
+          onProgress?.(totalRows);
+          resolve({
+            headers: finalHeaders,
+            delimiter: detectedDelimiter,
+            totalRows,
+            isPaged: true,
+            rows: [],
+          });
+        } catch (err) {
+          reject(err);
+        }
+      },
+      error: (err) => {
+        reject(err);
+      },
+    });
+  });
 }
 
 export type ColumnStats =

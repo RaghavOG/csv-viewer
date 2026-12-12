@@ -1,5 +1,8 @@
 export type ColumnType = 'text' | 'number' | 'currency' | 'date' | 'boolean' | 'url' | 'email';
 
+export type CellValue = string | number | boolean | null;
+export type TableRow = CellValue[];
+
 export interface CSVNode {
   id: string;
   title: string;
@@ -8,7 +11,15 @@ export interface CSVNode {
   width: number;
   height: number;
   headers: string[];
-  rows: (string | number | boolean | null)[][];
+  rows: TableRow[];
+  /** True when rows are stored in IndexedDB pages instead of all in RAM */
+  isPaged?: boolean;
+  /** Total number of rows when isPaged is true */
+  totalRows?: number;
+  /** Rows per IndexedDB page when isPaged is true */
+  pageSize?: number;
+  /** True while a file is actively streaming into IndexedDB */
+  isStreaming?: boolean;
   delimiter: string;
   color: 'indigo' | 'emerald' | 'sky' | 'amber' | 'rose' | 'purple' | 'slate';
   isMinimized: boolean;

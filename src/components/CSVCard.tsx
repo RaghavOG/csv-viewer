@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowUpDown,
@@ -29,7 +29,14 @@ import {
   Palette,
   FunctionSquare,
 } from 'lucide-react';
-import { CSVNode, ColumnType } from '@/types';
+import { CSVNode, ColumnType, TableRow } from '@/types';
+import {
+  DEFAULT_PAGE_SIZE,
+  getCachedTablePage,
+  loadTablePage,
+  prefetchTablePage,
+  saveTablePage,
+} from '@/utils/storage';
 import {
   detectColumnType,
   formatCellValue,
@@ -123,18 +130,35 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const resizeRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const theme = COLOR_MAP[node.color] || COLOR_MAP.indigo;
+  const pageSize = node.pageSize ?? DEFAULT_PAGE_SIZE;
+  const isPaged = Boolean(node.isPaged);
+  const pagedTotalRows = node.totalRows ?? 0;
+  const totalPages = isPaged ? Math.ceil(pagedTotalRows / pageSize) : 0;
 
-  // Filter rows based on search query
+  // Bumped whenever an IndexedDB page finishes loading into the LRU RAM cache
+  const [pageVersion, setPageVersion] = useState(0);
+
+  // Ensure page 0 is loaded on mount for paged tables (for stats, types, chart preview)
+  useEffect(() => {
+    if (!isPaged || pagedTotalRows === 0) return;
+    if (!getCachedTablePage(node.id, 0)) {
+      void loadTablePage(node.id, 0).then(() => setPageVersion((v) => v + 1));
+    }
+  }, [isPaged, node.id, pagedTotalRows]);
+
+  // Filter rows based on search query (in-memory for standard tables)
   const filteredRows = useMemo(() => {
+    if (isPaged) return [];
     if (!node.searchQuery.trim()) return node.rows;
     const query = node.searchQuery.toLowerCase();
     return node.rows.filter((row) =>
       row.some((cell) => cell !== null && cell !== undefined && String(cell).toLowerCase().includes(query))
     );
-  }, [node.rows, node.searchQuery]);
+  }, [isPaged, node.rows, node.searchQuery]);
 
-  // Sort rows if sortColumn is active
+  // Sort rows if sortColumn is active (in-memory for standard tables)
   const sortedRows = useMemo(() => {
+    if (isPaged) return [];
     if (node.sortColumn === null || !node.sortDirection) return filteredRows;
     const colIdx = node.sortColumn;
     const isAsc = node.sortDirection === 'asc';
@@ -157,32 +181,74 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       // String comparison
       return isAsc ? String(valA).localeCompare(String(valB)) : String(valB).localeCompare(String(valA));
     });
-  }, [filteredRows, node.sortColumn, node.sortDirection]);
+  }, [isPaged, filteredRows, node.sortColumn, node.sortDirection]);
 
-  // Virtualizer for smooth 60 FPS scrolling with tens of thousands of rows
+  const effectiveRowCount = isPaged ? pagedTotalRows : sortedRows.length;
+
+  // Virtualizer for smooth 60 FPS scrolling with tens of thousands / millions of rows
   const rowVirtualizer = useVirtualizer({
-    count: sortedRows.length,
+    count: effectiveRowCount,
     getScrollElement: () => tableContainerRef.current,
     estimateSize: () => 33,
     overscan: 8,
   });
 
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  // Load visible pages on demand & prefetch the next page into the bounded LRU cache
+  useEffect(() => {
+    if (!isPaged || virtualItems.length === 0) return;
+
+    let minPage = Infinity;
+    let maxPage = -1;
+    for (const item of virtualItems) {
+      const p = Math.floor(item.index / pageSize);
+      if (p < minPage) minPage = p;
+      if (p > maxPage) maxPage = p;
+    }
+
+    let cancelled = false;
+    for (let p = minPage; p <= maxPage; p++) {
+      if (!getCachedTablePage(node.id, p)) {
+        void loadTablePage(node.id, p).then(() => {
+          if (!cancelled) setPageVersion((v) => v + 1);
+        });
+      }
+    }
+
+    // Prefetch next page ahead of scroll direction without blocking
+    if (maxPage + 1 < totalPages) {
+      prefetchTablePage(node.id, maxPage + 1, totalPages);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPaged, node.id, pageSize, totalPages, virtualItems]);
+
+  // Sample rows used for type detection, stats, and chart preview (page 0 for paged tables)
+  const sampleRowsForMeta = useMemo(() => {
+    if (!isPaged) return node.rows;
+    return getCachedTablePage(node.id, 0) ?? [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPaged, node.id, node.rows, pageVersion]);
+
   // Column types
   const columnTypes: ColumnType[] = useMemo(() => {
     return node.headers.map((_, colIdx) => {
-      const colValues = node.rows.map((r) => r[colIdx]);
+      const colValues = sampleRowsForMeta.map((r) => r[colIdx]);
       return detectColumnType(colValues);
     });
-  }, [node.headers, node.rows]);
+  }, [node.headers, sampleRowsForMeta]);
 
   // Column stats
   const columnStats = useMemo(() => {
     if (!node.showStats) return [];
     return node.headers.map((_, colIdx) => {
-      const colValues = node.rows.map((r) => r[colIdx]);
+      const colValues = sampleRowsForMeta.map((r) => r[colIdx]);
       return calculateColumnStats(colValues);
     });
-  }, [node.headers, node.rows, node.showStats]);
+  }, [node.headers, sampleRowsForMeta, node.showStats]);
 
   // Handle Sort Cycle
   const handleSort = (colIdx: number) => {
@@ -212,10 +278,9 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   };
 
   // Cell edit commit
-  const handleSaveCell = () => {
+  const handleSaveCell = async () => {
     if (!editingCell) return;
     const { row, col } = editingCell;
-    const newRows = [...node.rows];
     let parsedVal: string | number | boolean = cellEditValue;
 
     if (cellEditValue.startsWith('=')) {
@@ -229,6 +294,22 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       parsedVal = Number(cellEditValue);
     }
 
+    if (isPaged) {
+      const pageIdx = Math.floor(row / pageSize);
+      const offset = row % pageSize;
+      const pageRows = await loadTablePage(node.id, pageIdx);
+      if (pageRows && pageRows[offset]) {
+        const updatedPage: TableRow[] = pageRows.map((r, idx) =>
+          idx === offset ? r.map((c, cIdx) => (cIdx === col ? parsedVal : c)) : r
+        );
+        await saveTablePage(node.id, pageIdx, updatedPage, true);
+        setPageVersion((v) => v + 1);
+      }
+      setEditingCell(null);
+      return;
+    }
+
+    const newRows = [...node.rows];
     newRows[row] = [...newRows[row]];
     newRows[row][col] = parsedVal;
     onUpdate({ rows: newRows });
@@ -293,23 +374,57 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     setShowExportMenu(false);
   };
 
-  const handleExportCSV = () => {
+  const collectExportRows = async (): Promise<TableRow[]> => {
+    if (!isPaged) return node.rows;
+    const all: TableRow[] = [];
+    for (let p = 0; p < totalPages; p++) {
+      const page = await loadTablePage(node.id, p);
+      if (page) all.push(...page);
+    }
+    return all;
+  };
+
+  const handleExportCSV = async () => {
+    if (isPaged) {
+      const chunks: BlobPart[] = [exportToCSV(node.headers, [], node.delimiter) + '\n'];
+      for (let p = 0; p < totalPages; p++) {
+        const page = await loadTablePage(node.id, p);
+        if (page && page.length > 0) {
+          const body = exportToCSV([], page, node.delimiter).replace(/^\n/, '');
+          chunks.push(body + '\n');
+        }
+      }
+      const blob = new Blob(chunks, { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${node.title.replace(/\s+/g, '_')}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setShowExportMenu(false);
+      return;
+    }
     const csv = exportToCSV(node.headers, node.rows, node.delimiter);
     downloadFile(`${node.title.replace(/\s+/g, '_')}.csv`, csv, 'text/csv;charset=utf-8;');
   };
 
-  const handleExportTSV = () => {
-    const tsv = exportToTSV(node.headers, node.rows);
+  const handleExportTSV = async () => {
+    const rows = await collectExportRows();
+    const tsv = exportToTSV(node.headers, rows);
     downloadFile(`${node.title.replace(/\s+/g, '_')}.tsv`, tsv, 'text/tab-separated-values;charset=utf-8;');
   };
 
-  const handleExportJSON = () => {
-    const json = exportToJSON(node.headers, node.rows);
+  const handleExportJSON = async () => {
+    const rows = await collectExportRows();
+    const json = exportToJSON(node.headers, rows);
     downloadFile(`${node.title.replace(/\s+/g, '_')}.json`, json, 'application/json');
   };
 
-  const handleExportMarkdown = () => {
-    const md = exportToMarkdown(node.headers, node.rows);
+  const handleExportMarkdown = async () => {
+    const rows = await collectExportRows();
+    const md = exportToMarkdown(node.headers, rows);
     downloadFile(`${node.title.replace(/\s+/g, '_')}.md`, md, 'text/markdown');
   };
 
@@ -428,8 +543,11 @@ export const CSVCard: React.FC<CSVCardProps> = ({
           )}
 
           {/* Row & Col Pill */}
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white shrink-0 font-medium">
-            {node.rows.length.toLocaleString()}r × {node.headers.length}c
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white shrink-0 font-medium flex items-center gap-1.5">
+            {(isPaged ? pagedTotalRows : node.rows.length).toLocaleString()}r × {node.headers.length}c
+            {node.isStreaming && (
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" title="Streaming into IndexedDB..." />
+            )}
           </span>
         </div>
 
@@ -737,8 +855,28 @@ export const CSVCard: React.FC<CSVCardProps> = ({
 
                   {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                     const rowIdx = virtualRow.index;
-                    const row = sortedRows[rowIdx];
-                    if (!row) return null;
+                    const row = isPaged
+                      ? getCachedTablePage(node.id, Math.floor(rowIdx / pageSize))?.[rowIdx % pageSize]
+                      : sortedRows[rowIdx];
+
+                    if (!row) {
+                      if (isPaged) {
+                        return (
+                          <tr key={rowIdx} className="h-[33px] bg-slate-50/40 dark:bg-slate-900/40">
+                            <td className="w-12 px-2 py-1.5 text-[10px] text-slate-400 text-center border-r border-slate-100 dark:border-slate-800">
+                              {rowIdx + 1}
+                            </td>
+                            <td
+                              colSpan={node.headers.length}
+                              className="px-3 py-1.5 text-[10px] text-slate-400 italic animate-pulse"
+                            >
+                              Loading page from IndexedDB...
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return null;
+                    }
 
                     return (
                       <tr
@@ -759,7 +897,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                           // Evaluate formula if cell starts with '='
                           const isFormula = typeof cellValue === 'string' && cellValue.startsWith('=');
                           const evaluatedVal = isFormula
-                            ? evaluateFormula(cellValue, node.headers, row, node.rows)
+                            ? evaluateFormula(cellValue, node.headers, row, isPaged ? sampleRowsForMeta : node.rows)
                             : cellValue;
 
                           const formatted = formatCellValue(evaluatedVal);
@@ -862,7 +1000,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 </tbody>
               </table>
 
-              {sortedRows.length === 0 && (
+              {effectiveRowCount === 0 && (
                 <div className="py-12 text-center text-slate-400 dark:text-slate-500 text-xs">
                   No matching rows found
                 </div>
@@ -955,7 +1093,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 {(() => {
                   const xIdx = node.chartConfig?.xCol ?? 0;
                   const yIdx = node.chartConfig?.yCol ?? 1;
-                  const chartData = node.rows.slice(0, 15).map((r) => {
+                  const chartData = sampleRowsForMeta.slice(0, 15).map((r) => {
                     const xVal = String(r[xIdx] ?? '');
                     const rawY = r[yIdx];
                     const numY = typeof rawY === 'number' ? rawY : Number(String(rawY).replace(/[$,€£₹\s]/g, ''));

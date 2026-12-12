@@ -3,12 +3,14 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CSVNode, ConnectorArrow, PeerCursor } from '@/types';
 import { SAMPLE_NODES } from '@/utils/sampleData';
-import { parseCSVAsync } from '@/utils/csvParser';
+import { parseCSVAsync, streamCSVFile } from '@/utils/csvParser';
 import {
   saveTablesToStorage,
   loadTablesFromStorage,
   saveArrowsToStorage,
   loadArrowsFromStorage,
+  deleteTablePages,
+  DEFAULT_PAGE_SIZE,
 } from '@/utils/storage';
 import { CollabManager } from '@/utils/collaboration';
 import { CSVCard } from './CSVCard';
@@ -340,6 +342,10 @@ export const Canvas: React.FC = () => {
   // Delete a node
   const handleDeleteNode = useCallback((id: string) => {
     setNodes((prev) => {
+      const target = prev.find((n) => n.id === id);
+      if (target?.isPaged) {
+        void deleteTablePages(target.id, target.totalRows ?? 0, target.pageSize ?? DEFAULT_PAGE_SIZE);
+      }
       const next = prev.filter((n) => n.id !== id);
       if (next.length === 0) {
         setPan({ x: 0, y: 0 });
@@ -586,11 +592,17 @@ export const Canvas: React.FC = () => {
 
   // Clear all tables and arrows
   const handleClearAll = () => {
+    nodes.forEach((n) => {
+      if (n.isPaged) {
+        void deleteTablePages(n.id, n.totalRows ?? 0, n.pageSize ?? DEFAULT_PAGE_SIZE);
+      }
+    });
     setNodes([]);
     setArrows([]);
     setSelectedNodeId(null);
     setPan({ x: 0, y: 0 });
     setZoom(1);
+    void saveTablesToStorage([]);
     collabRef.current?.broadcastNodes([]);
     collabRef.current?.broadcastArrows([]);
   };
@@ -612,16 +624,14 @@ export const Canvas: React.FC = () => {
     });
   }, []);
 
-  // Async File Upload via Toolbar or Drag & Drop
-  const processUploadedFile = (file: File, clientCoords?: { x: number; y: number }) => {
+  // Async File Upload via Toolbar or Drag & Drop (streamed in chunks for multi-GB support)
+  const processUploadedFile = async (file: File, clientCoords?: { x: number; y: number }) => {
     const isWorkspaceFile = file.name.endsWith('.csvee') || file.name.endsWith('.planecsv');
 
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const content = event.target?.result as string;
-
-      // Check if dropped file is an Excalidraw-style .csvee workspace file
-      if (isWorkspaceFile || file.name.endsWith('.json')) {
+    if (isWorkspaceFile || file.name.endsWith('.json')) {
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        const content = event.target?.result as string;
         try {
           const parsed = JSON.parse(content);
           if (parsed.nodes && Array.isArray(parsed.nodes)) {
@@ -638,22 +648,93 @@ export const Canvas: React.FC = () => {
             return;
           }
         } catch {
-          // If JSON parse fails or is not a workspace, proceed with tabular parsing
+          // If JSON parse fails or is not a workspace, fall through to tabular parsing
         }
-      }
+        const parsed = await parseCSVAsync(content);
+        addNewTable(
+          {
+            title: file.name.replace(/\.[^/.]+$/, ''),
+            headers: parsed.headers,
+            rows: parsed.rows,
+            delimiter: parsed.delimiter,
+          },
+          clientCoords
+        );
+      };
+      reader.readAsText(file);
+      return;
+    }
 
-      const parsed = await parseCSVAsync(content);
-      addNewTable(
-        {
-          title: file.name.replace(/\.[^/.]+$/, ''),
-          headers: parsed.headers,
-          rows: parsed.rows,
-          delimiter: parsed.delimiter,
+    const tableId = `table-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const pos = clientCoords || mousePosRef.current;
+    const worldPos = screenToWorld(pos.x, pos.y);
+    const colors: CSVNode['color'][] = ['indigo', 'emerald', 'sky', 'amber', 'rose', 'purple', 'slate'];
+    const randomColor = colors[Math.floor(Math.random() * colors.length)];
+    const title = file.name.replace(/\.[^/.]+$/, '');
+
+    try {
+      const finalResult = await streamCSVFile(file, {
+        tableId,
+        pageSize: DEFAULT_PAGE_SIZE,
+        onInitialReady: (info) => {
+          const newNode: CSVNode = {
+            id: tableId,
+            title,
+            x: Math.round(worldPos.x - 200),
+            y: Math.round(worldPos.y - 100),
+            width: Math.min(760, Math.max(480, info.headers.length * 130)),
+            height: Math.min(520, Math.max(340, info.totalRows * 34 + 180)),
+            headers: info.headers,
+            rows: info.rows,
+            isPaged: info.isPaged,
+            totalRows: info.totalRows,
+            pageSize: DEFAULT_PAGE_SIZE,
+            isStreaming: info.isPaged,
+            delimiter: info.delimiter,
+            color: randomColor,
+            isMinimized: false,
+            isMaximized: false,
+            sortColumn: null,
+            sortDirection: null,
+            searchQuery: '',
+            hiddenColumns: [],
+            columnAlignments: {},
+            hasHeaderRow: true,
+            showStats: true,
+            viewMode: 'table',
+          };
+
+          setNodes((prev) => {
+            const next = [...prev, newNode];
+            collabRef.current?.broadcastNodes(next);
+            return next;
+          });
+          setSelectedNodeId(tableId);
         },
-        clientCoords
-      );
-    };
-    reader.readAsText(file);
+        onProgress: (totalRows) => {
+          setNodes((prev) =>
+            prev.map((n) => (n.id === tableId ? { ...n, totalRows } : n))
+          );
+        },
+      });
+
+      setNodes((prev) => {
+        const next = prev.map((n) =>
+          n.id === tableId
+            ? {
+                ...n,
+                totalRows: finalResult.totalRows,
+                isPaged: finalResult.isPaged,
+                isStreaming: false,
+              }
+            : n
+        );
+        collabRef.current?.broadcastNodes(next);
+        return next;
+      });
+    } catch (err) {
+      console.error('Failed to stream CSV file:', err);
+    }
   };
 
   const handleToolbarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
