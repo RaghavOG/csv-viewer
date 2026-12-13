@@ -113,6 +113,68 @@ export function prefetchTablePage(tableId: string, pageIndex: number, totalPages
   void loadTablePage(tableId, pageIndex);
 }
 
+export interface PagedSearchMatch {
+  rowIndex: number;
+  row: TableRow;
+}
+
+export interface PagedSearchResult {
+  matches: PagedSearchMatch[];
+  truncated: boolean;
+}
+
+/**
+ * Stream-scan IndexedDB pages for a search query without loading the entire table into RAM.
+ * Yields to the main thread periodically and aborts cleanly if a newer query supersedes it.
+ */
+export async function searchTablePages(
+  tableId: string,
+  totalRows: number,
+  pageSize: number,
+  queryOrPredicate: string | ((row: TableRow) => boolean),
+  options?: { maxResults?: number; signal?: AbortSignal }
+): Promise<PagedSearchResult> {
+  const maxResults = options?.maxResults ?? 5000;
+  const signal = options?.signal;
+
+  let predicate: (row: TableRow) => boolean;
+  if (typeof queryOrPredicate === 'function') {
+    predicate = queryOrPredicate;
+  } else {
+    const q = queryOrPredicate.trim().toLowerCase();
+    if (!q) return { matches: [], truncated: false };
+    predicate = (row) =>
+      row.some((cell) => cell !== null && cell !== undefined && String(cell).toLowerCase().includes(q));
+  }
+
+  const totalPages = Math.ceil(totalRows / pageSize);
+  const matches: PagedSearchMatch[] = [];
+
+  for (let p = 0; p < totalPages; p++) {
+    if (signal?.aborted) return { matches: [], truncated: false };
+
+    const pageRows = getCachedTablePage(tableId, p) ?? (await get<TableRow[]>(pageKey(tableId, p)));
+    if (!Array.isArray(pageRows)) continue;
+
+    const baseIdx = p * pageSize;
+    for (let i = 0; i < pageRows.length; i++) {
+      const row = pageRows[i];
+      if (predicate(row)) {
+        matches.push({ rowIndex: baseIdx + i, row });
+        if (matches.length >= maxResults) {
+          return { matches, truncated: true };
+        }
+      }
+    }
+
+    if ((p + 1) % 5 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  return { matches, truncated: false };
+}
+
 /**
  * Delete all IndexedDB pages and LRU cache entries for a paged table
  */

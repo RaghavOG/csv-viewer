@@ -32,10 +32,12 @@ import {
 import { CSVNode, ColumnType, TableRow } from '@/types';
 import {
   DEFAULT_PAGE_SIZE,
+  PagedSearchMatch,
   getCachedTablePage,
   loadTablePage,
   prefetchTablePage,
   saveTablePage,
+  searchTablePages,
 } from '@/utils/storage';
 import {
   detectColumnType,
@@ -47,6 +49,7 @@ import {
   exportToMarkdown,
 } from '@/utils/csvParser';
 import { evaluateFormula } from '@/utils/formulaEngine';
+import { compileRowFilter } from '@/utils/sqlFilter';
 
 interface CSVCardProps {
   node: CSVNode;
@@ -137,6 +140,15 @@ export const CSVCard: React.FC<CSVCardProps> = ({
 
   // Bumped whenever an IndexedDB page finishes loading into the LRU RAM cache
   const [pageVersion, setPageVersion] = useState(0);
+  const [pagedSearchResults, setPagedSearchResults] = useState<PagedSearchMatch[] | null>(null);
+  const [isSearchingPaged, setIsSearchingPaged] = useState(false);
+  const [searchTruncated, setSearchTruncated] = useState(false);
+  const hasActiveSearch = Boolean(node.searchQuery.trim());
+
+  const compiledFilter = useMemo(
+    () => compileRowFilter(node.searchQuery, node.headers),
+    [node.searchQuery, node.headers]
+  );
 
   // Ensure page 0 is loaded on mount for paged tables (for stats, types, chart preview)
   useEffect(() => {
@@ -146,15 +158,68 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     }
   }, [isPaged, node.id, pagedTotalRows]);
 
-  // Filter rows based on search query (in-memory for standard tables)
+  // Stream-scan IndexedDB pages when searching a paged table (supports text & SQL WHERE filters)
+  useEffect(() => {
+    if (!isPaged) return;
+    const query = node.searchQuery.trim();
+    if (!query) {
+      setPagedSearchResults(null);
+      setIsSearchingPaged(false);
+      setSearchTruncated(false);
+      return;
+    }
+
+    if (!compiledFilter.isValid) {
+      setIsSearchingPaged(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsSearchingPaged(true);
+
+    const timer = setTimeout(() => {
+      void searchTablePages(node.id, pagedTotalRows, pageSize, compiledFilter.predicate, {
+        maxResults: 5000,
+        signal: controller.signal,
+      }).then((res) => {
+        if (controller.signal.aborted) return;
+        setPagedSearchResults(res.matches);
+        setSearchTruncated(res.truncated);
+        setIsSearchingPaged(false);
+      });
+    }, 120);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isPaged, node.id, node.searchQuery, pagedTotalRows, pageSize, compiledFilter]);
+
+  const sortedPagedSearchResults = useMemo(() => {
+    if (!pagedSearchResults) return [];
+    if (node.sortColumn === null || !node.sortDirection) return pagedSearchResults;
+    const colIdx = node.sortColumn;
+    const isAsc = node.sortDirection === 'asc';
+    return [...pagedSearchResults].sort((a, b) => {
+      const valA = a.row[colIdx];
+      const valB = b.row[colIdx];
+      if (valA === null || valA === undefined || valA === '') return isAsc ? 1 : -1;
+      if (valB === null || valB === undefined || valB === '') return isAsc ? -1 : 1;
+      const numA = typeof valA === 'number' ? valA : Number(String(valA).replace(/[$,€£₹\s]/g, ''));
+      const numB = typeof valB === 'number' ? valB : Number(String(valB).replace(/[$,€£₹\s]/g, ''));
+      if (!isNaN(numA) && !isNaN(numB)) {
+        return isAsc ? numA - numB : numB - numA;
+      }
+      return isAsc ? String(valA).localeCompare(String(valB)) : String(valB).localeCompare(String(valA));
+    });
+  }, [pagedSearchResults, node.sortColumn, node.sortDirection]);
+
+  // Filter rows based on search query or SQL WHERE filter (in-memory for standard tables)
   const filteredRows = useMemo(() => {
     if (isPaged) return [];
-    if (!node.searchQuery.trim()) return node.rows;
-    const query = node.searchQuery.toLowerCase();
-    return node.rows.filter((row) =>
-      row.some((cell) => cell !== null && cell !== undefined && String(cell).toLowerCase().includes(query))
-    );
-  }, [isPaged, node.rows, node.searchQuery]);
+    if (!node.searchQuery.trim() || !compiledFilter.isValid) return node.rows;
+    return node.rows.filter(compiledFilter.predicate);
+  }, [isPaged, node.rows, node.searchQuery, compiledFilter]);
 
   // Sort rows if sortColumn is active (in-memory for standard tables)
   const sortedRows = useMemo(() => {
@@ -183,7 +248,11 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     });
   }, [isPaged, filteredRows, node.sortColumn, node.sortDirection]);
 
-  const effectiveRowCount = isPaged ? pagedTotalRows : sortedRows.length;
+  const effectiveRowCount = isPaged
+    ? hasActiveSearch
+      ? sortedPagedSearchResults.length
+      : pagedTotalRows
+    : sortedRows.length;
 
   // Virtualizer for smooth 60 FPS scrolling with tens of thousands / millions of rows
   const rowVirtualizer = useVirtualizer({
@@ -197,7 +266,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
 
   // Load visible pages on demand & prefetch the next page into the bounded LRU cache
   useEffect(() => {
-    if (!isPaged || virtualItems.length === 0) return;
+    if (!isPaged || hasActiveSearch || virtualItems.length === 0) return;
 
     let minPage = Infinity;
     let maxPage = -1;
@@ -224,7 +293,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isPaged, node.id, pageSize, totalPages, virtualItems]);
+  }, [isPaged, hasActiveSearch, node.id, pageSize, totalPages, virtualItems]);
 
   // Sample rows used for type detection, stats, and chart preview (page 0 for paged tables)
   const sampleRowsForMeta = useMemo(() => {
@@ -704,20 +773,41 @@ export const CSVCard: React.FC<CSVCardProps> = ({
           {showSearch && (
             <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
               <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              {hasActiveSearch && compiledFilter.mode === 'sql' && (
+                <span
+                  title={compiledFilter.isValid ? 'SQL WHERE filter active' : compiledFilter.error}
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                    compiledFilter.isValid
+                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                  }`}
+                >
+                  SQL
+                </span>
+              )}
               <input
                 type="text"
-                placeholder="Search values in table..."
+                placeholder="Search text or SQL (e.g. Overall >= 90 AND Name LIKE '%a%')"
                 value={node.searchQuery}
                 onChange={(e) => onUpdate({ searchQuery: e.target.value })}
                 className="bg-transparent text-xs w-full text-slate-700 dark:text-slate-200 outline-none"
               />
               {node.searchQuery && (
-                <button
-                  onClick={() => onUpdate({ searchQuery: '' })}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
-                >
-                  Clear
-                </button>
+                <>
+                  {isPaged && (
+                    <span className="text-[10px] text-slate-400 shrink-0 whitespace-nowrap">
+                      {isSearchingPaged
+                        ? 'Scanning...'
+                        : `${sortedPagedSearchResults.length.toLocaleString()}${searchTruncated ? '+' : ''} matches`}
+                    </span>
+                  )}
+                  <button
+                    onClick={() => onUpdate({ searchQuery: '' })}
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                  >
+                    Clear
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -855,8 +945,12 @@ export const CSVCard: React.FC<CSVCardProps> = ({
 
                   {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                     const rowIdx = virtualRow.index;
+                    const searchMatch = isPaged && hasActiveSearch ? sortedPagedSearchResults[rowIdx] : undefined;
+                    const actualRowIdx = searchMatch ? searchMatch.rowIndex : rowIdx;
                     const row = isPaged
-                      ? getCachedTablePage(node.id, Math.floor(rowIdx / pageSize))?.[rowIdx % pageSize]
+                      ? hasActiveSearch
+                        ? searchMatch?.row
+                        : getCachedTablePage(node.id, Math.floor(rowIdx / pageSize))?.[rowIdx % pageSize]
                       : sortedRows[rowIdx];
 
                     if (!row) {
@@ -864,7 +958,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                         return (
                           <tr key={rowIdx} className="h-[33px] bg-slate-50/40 dark:bg-slate-900/40">
                             <td className="w-12 px-2 py-1.5 text-[10px] text-slate-400 text-center border-r border-slate-100 dark:border-slate-800">
-                              {rowIdx + 1}
+                              {actualRowIdx + 1}
                             </td>
                             <td
                               colSpan={node.headers.length}
@@ -880,19 +974,19 @@ export const CSVCard: React.FC<CSVCardProps> = ({
 
                     return (
                       <tr
-                        key={rowIdx}
+                        key={actualRowIdx}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                       >
                         {/* Row Index */}
                         <td className="w-12 px-2 py-1.5 text-[10px] text-slate-400 dark:text-slate-500 text-center border-r border-slate-100 dark:border-slate-800 select-none bg-slate-50/40 dark:bg-slate-900/40">
-                          {rowIdx + 1}
+                          {actualRowIdx + 1}
                         </td>
 
                         {/* Row Cells */}
                         {row.map((cellValue, colIdx) => {
                           if (node.hiddenColumns?.includes(colIdx)) return null;
                           const align = node.columnAlignments?.[colIdx] || 'left';
-                          const isEditing = editingCell?.row === rowIdx && editingCell?.col === colIdx;
+                          const isEditing = editingCell?.row === actualRowIdx && editingCell?.col === colIdx;
 
                           // Evaluate formula if cell starts with '='
                           const isFormula = typeof cellValue === 'string' && cellValue.startsWith('=');
@@ -906,7 +1000,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                           return (
                             <td
                               key={colIdx}
-                              onDoubleClick={() => handleStartCellEdit(rowIdx, colIdx, cellValue)}
+                              onDoubleClick={() => handleStartCellEdit(actualRowIdx, colIdx, cellValue)}
                               onMouseEnter={(e) => {
                                 if (rawStr.length > 20 || rawStr.includes('\n') || isFormula) {
                                   onHoverCell({

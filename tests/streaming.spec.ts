@@ -100,5 +100,20 @@ test.describe('Streaming CSV Upload & Paged IndexedDB Virtualization', () => {
     await page.reload();
     await page.waitForSelector('header');
     await expect(page.locator('text=12,500r × 6c')).toBeVisible({ timeout: 15000 });
+
+    // Open search on the paged table and search for a row on page 12 (ROW-12345)
+    const searchBtn = page.locator('button[title="Search rows"]').last();
+    await searchBtn.click();
+    const searchInput = page.locator('input[placeholder*="Search text or SQL"]').last();
+    await searchInput.fill('ROW-12345');
+
+    await expect(page.locator('text=1 matches')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('td:has-text("ROW-12345")').first()).toBeVisible({ timeout: 10000 });
+
+    // SQL-type search on the paged table: WHERE Region = 'Europe' AND [Row Key] LIKE 'ROW-1234%'
+    await searchInput.fill("WHERE Region = 'Europe' AND [Row Key] LIKE 'ROW-1234%'");
+    await expect(page.locator('span:has-text("SQL")').last()).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('td:has-text("ROW-12341")').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('td:has-text("ROW-12345")').first()).toBeVisible({ timeout: 10000 });
   });
 });
