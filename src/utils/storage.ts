@@ -175,6 +175,56 @@ export async function searchTablePages(
   return { matches, truncated: false };
 }
 
+export function compareCellValues(a: unknown, b: unknown, direction: 'asc' | 'desc'): number {
+  const isAsc = direction === 'asc';
+  if (a === null || a === undefined || a === '') return isAsc ? 1 : -1;
+  if (b === null || b === undefined || b === '') return isAsc ? -1 : 1;
+
+  const numA = typeof a === 'number' ? a : Number(String(a).replace(/[$,€£₹,\s]/g, ''));
+  const numB = typeof b === 'number' ? b : Number(String(b).replace(/[$,€£₹,\s]/g, ''));
+
+  if (!isNaN(numA) && !isNaN(numB) && String(a).trim() !== '' && String(b).trim() !== '') {
+    return isAsc ? numA - numB : numB - numA;
+  }
+
+  return isAsc ? String(a).localeCompare(String(b)) : String(b).localeCompare(String(a));
+}
+
+/**
+ * Build a lightweight sorted row-index map for a paged table by scanning only the target column
+ * one IndexedDB page at a time, keeping full row payloads out of RAM.
+ */
+export async function buildPagedSortIndex(
+  tableId: string,
+  totalRows: number,
+  pageSize: number,
+  colIdx: number,
+  direction: 'asc' | 'desc',
+  signal?: AbortSignal
+): Promise<number[]> {
+  const totalPages = Math.ceil(totalRows / pageSize);
+  const entries: { rowIndex: number; val: unknown }[] = [];
+
+  for (let p = 0; p < totalPages; p++) {
+    if (signal?.aborted) return [];
+    const pageRows = getCachedTablePage(tableId, p) ?? (await get<TableRow[]>(pageKey(tableId, p)));
+    if (!Array.isArray(pageRows)) continue;
+
+    const baseIdx = p * pageSize;
+    for (let i = 0; i < pageRows.length; i++) {
+      entries.push({ rowIndex: baseIdx + i, val: pageRows[i]?.[colIdx] });
+    }
+
+    if ((p + 1) % 10 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  if (signal?.aborted) return [];
+  entries.sort((a, b) => compareCellValues(a.val, b.val, direction));
+  return entries.map((e) => e.rowIndex);
+}
+
 /**
  * Delete all IndexedDB pages and LRU cache entries for a paged table
  */

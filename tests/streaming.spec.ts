@@ -110,10 +110,26 @@ test.describe('Streaming CSV Upload & Paged IndexedDB Virtualization', () => {
     await expect(page.locator('text=1 matches')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('td:has-text("ROW-12345")').first()).toBeVisible({ timeout: 10000 });
 
-    // SQL-type search on the paged table: WHERE Region = 'Europe' AND [Row Key] LIKE 'ROW-1234%'
+    // SQL-type search on the paged table: test column suggestion & WHERE filtering
+    await searchInput.click();
+    await searchInput.fill('WHERE Reg');
+    const regionSuggestion = page.locator('button:has-text("Region")').last();
+    await expect(regionSuggestion).toBeVisible({ timeout: 5000 });
+    await regionSuggestion.dispatchEvent('mousedown');
+    await expect(searchInput).toHaveValue('WHERE Region ');
+
     await searchInput.fill("WHERE Region = 'Europe' AND [Row Key] LIKE 'ROW-1234%'");
     await expect(page.locator('span:has-text("SQL")').last()).toBeVisible({ timeout: 5000 });
     await expect(page.locator('td:has-text("ROW-12341")').first()).toBeVisible({ timeout: 10000 });
     await expect(page.locator('td:has-text("ROW-12345")').first()).toBeVisible({ timeout: 10000 });
+
+    // Clear search and test sorting on the 12,500-row paged table
+    await page.locator('button:has-text("Clear")').last().click();
+    await expect(page.locator('td:has-text("ROW-1")').first()).toBeVisible({ timeout: 10000 });
+
+    // Click Amount ($) sort trigger to sort ascending (min value is 49)
+    const amountSortBtn = page.locator('div[title*="Sort by Amount ($)"]').last();
+    await amountSortBtn.click();
+    await expect(scrollContainer.locator('tbody tr').nth(1).locator('td').nth(5)).toHaveText('49', { timeout: 10000 });
   });
 });

@@ -33,6 +33,8 @@ import { CSVNode, ColumnType, TableRow } from '@/types';
 import {
   DEFAULT_PAGE_SIZE,
   PagedSearchMatch,
+  buildPagedSortIndex,
+  compareCellValues,
   getCachedTablePage,
   loadTablePage,
   prefetchTablePage,
@@ -49,7 +51,7 @@ import {
   exportToMarkdown,
 } from '@/utils/csvParser';
 import { evaluateFormula } from '@/utils/formulaEngine';
-import { compileRowFilter } from '@/utils/sqlFilter';
+import { compileRowFilter, getSqlSuggestions } from '@/utils/sqlFilter';
 
 interface CSVCardProps {
   node: CSVNode;
@@ -143,7 +145,23 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const [pagedSearchResults, setPagedSearchResults] = useState<PagedSearchMatch[] | null>(null);
   const [isSearchingPaged, setIsSearchingPaged] = useState(false);
   const [searchTruncated, setSearchTruncated] = useState(false);
+  const [pagedSortedIndices, setPagedSortedIndices] = useState<number[] | null>(null);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const hasActiveSearch = Boolean(node.searchQuery.trim());
+
+  const { suggestions: sqlSuggestions, replaceStart: sqlReplaceStart } = useMemo(
+    () => getSqlSuggestions(node.searchQuery, node.headers),
+    [node.searchQuery, node.headers]
+  );
+
+  const applySqlSuggestion = (insertText: string) => {
+    const next = node.searchQuery.slice(0, sqlReplaceStart) + insertText;
+    onUpdate({ searchQuery: next });
+    setActiveSuggestionIdx(0);
+    searchInputRef.current?.focus();
+  };
 
   const compiledFilter = useMemo(
     () => compileRowFilter(node.searchQuery, node.headers),
@@ -195,23 +213,38 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     };
   }, [isPaged, node.id, node.searchQuery, pagedTotalRows, pageSize, compiledFilter]);
 
+  // Build lightweight sorted row-index map when sorting a paged table
+  useEffect(() => {
+    if (!isPaged || hasActiveSearch || node.sortColumn === null || !node.sortDirection) {
+      setPagedSortedIndices(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    void buildPagedSortIndex(
+      node.id,
+      pagedTotalRows,
+      pageSize,
+      node.sortColumn,
+      node.sortDirection,
+      controller.signal
+    ).then((indices) => {
+      if (!controller.signal.aborted) {
+        setPagedSortedIndices(indices);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isPaged, hasActiveSearch, node.id, node.sortColumn, node.sortDirection, pagedTotalRows, pageSize]);
+
   const sortedPagedSearchResults = useMemo(() => {
     if (!pagedSearchResults) return [];
     if (node.sortColumn === null || !node.sortDirection) return pagedSearchResults;
     const colIdx = node.sortColumn;
-    const isAsc = node.sortDirection === 'asc';
-    return [...pagedSearchResults].sort((a, b) => {
-      const valA = a.row[colIdx];
-      const valB = b.row[colIdx];
-      if (valA === null || valA === undefined || valA === '') return isAsc ? 1 : -1;
-      if (valB === null || valB === undefined || valB === '') return isAsc ? -1 : 1;
-      const numA = typeof valA === 'number' ? valA : Number(String(valA).replace(/[$,€£₹\s]/g, ''));
-      const numB = typeof valB === 'number' ? valB : Number(String(valB).replace(/[$,€£₹\s]/g, ''));
-      if (!isNaN(numA) && !isNaN(numB)) {
-        return isAsc ? numA - numB : numB - numA;
-      }
-      return isAsc ? String(valA).localeCompare(String(valB)) : String(valB).localeCompare(String(valA));
-    });
+    const dir = node.sortDirection;
+    return [...pagedSearchResults].sort((a, b) => compareCellValues(a.row[colIdx], b.row[colIdx], dir));
   }, [pagedSearchResults, node.sortColumn, node.sortDirection]);
 
   // Filter rows based on search query or SQL WHERE filter (in-memory for standard tables)
@@ -226,26 +259,8 @@ export const CSVCard: React.FC<CSVCardProps> = ({
     if (isPaged) return [];
     if (node.sortColumn === null || !node.sortDirection) return filteredRows;
     const colIdx = node.sortColumn;
-    const isAsc = node.sortDirection === 'asc';
-
-    return [...filteredRows].sort((a, b) => {
-      const valA = a[colIdx];
-      const valB = b[colIdx];
-
-      if (valA === null || valA === undefined || valA === '') return isAsc ? 1 : -1;
-      if (valB === null || valB === undefined || valB === '') return isAsc ? -1 : 1;
-
-      // Numeric comparison
-      const numA = typeof valA === 'number' ? valA : Number(String(valA).replace(/[$,€£₹\s]/g, ''));
-      const numB = typeof valB === 'number' ? valB : Number(String(valB).replace(/[$,€£₹\s]/g, ''));
-
-      if (!isNaN(numA) && !isNaN(numB)) {
-        return isAsc ? numA - numB : numB - numA;
-      }
-
-      // String comparison
-      return isAsc ? String(valA).localeCompare(String(valB)) : String(valB).localeCompare(String(valA));
-    });
+    const dir = node.sortDirection;
+    return [...filteredRows].sort((a, b) => compareCellValues(a[colIdx], b[colIdx], dir));
   }, [isPaged, filteredRows, node.sortColumn, node.sortDirection]);
 
   const effectiveRowCount = isPaged
@@ -268,16 +283,17 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   useEffect(() => {
     if (!isPaged || hasActiveSearch || virtualItems.length === 0) return;
 
-    let minPage = Infinity;
+    const neededPages = new Set<number>();
     let maxPage = -1;
     for (const item of virtualItems) {
-      const p = Math.floor(item.index / pageSize);
-      if (p < minPage) minPage = p;
+      const targetIdx = pagedSortedIndices ? (pagedSortedIndices[item.index] ?? item.index) : item.index;
+      const p = Math.floor(targetIdx / pageSize);
+      neededPages.add(p);
       if (p > maxPage) maxPage = p;
     }
 
     let cancelled = false;
-    for (let p = minPage; p <= maxPage; p++) {
+    for (const p of neededPages) {
       if (!getCachedTablePage(node.id, p)) {
         void loadTablePage(node.id, p).then(() => {
           if (!cancelled) setPageVersion((v) => v + 1);
@@ -285,15 +301,15 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       }
     }
 
-    // Prefetch next page ahead of scroll direction without blocking
-    if (maxPage + 1 < totalPages) {
+    // Prefetch next page ahead of scroll direction without blocking (when unsorted)
+    if (!pagedSortedIndices && maxPage + 1 < totalPages) {
       prefetchTablePage(node.id, maxPage + 1, totalPages);
     }
 
     return () => {
       cancelled = true;
     };
-  }, [isPaged, hasActiveSearch, node.id, pageSize, totalPages, virtualItems]);
+  }, [isPaged, hasActiveSearch, pagedSortedIndices, node.id, pageSize, totalPages, virtualItems]);
 
   // Sample rows used for type detection, stats, and chart preview (page 0 for paged tables)
   const sampleRowsForMeta = useMemo(() => {
@@ -771,7 +787,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
         <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-slate-900 rounded-b-2xl overflow-hidden">
           {/* Secondary Toolbar (Search + Quick Actions) */}
           {showSearch && (
-            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
+            <div className="relative px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
               <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               {hasActiveSearch && compiledFilter.mode === 'sql' && (
                 <span
@@ -786,10 +802,33 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 </span>
               )}
               <input
+                ref={searchInputRef}
                 type="text"
                 placeholder="Search text or SQL (e.g. Overall >= 90 AND Name LIKE '%a%')"
                 value={node.searchQuery}
-                onChange={(e) => onUpdate({ searchQuery: e.target.value })}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => setShowSuggestions(false)}
+                onChange={(e) => {
+                  onUpdate({ searchQuery: e.target.value });
+                  setShowSuggestions(true);
+                  setActiveSuggestionIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (!showSuggestions || sqlSuggestions.length === 0) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setActiveSuggestionIdx((i) => (i + 1) % sqlSuggestions.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActiveSuggestionIdx((i) => (i - 1 + sqlSuggestions.length) % sqlSuggestions.length);
+                  } else if (e.key === 'Tab') {
+                    e.preventDefault();
+                    const picked = sqlSuggestions[activeSuggestionIdx] ?? sqlSuggestions[0];
+                    if (picked) applySqlSuggestion(picked.insertText);
+                  } else if (e.key === 'Escape') {
+                    setShowSuggestions(false);
+                  }
+                }}
                 className="bg-transparent text-xs w-full text-slate-700 dark:text-slate-200 outline-none"
               />
               {node.searchQuery && (
@@ -808,6 +847,33 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                     Clear
                   </button>
                 </>
+              )}
+
+              {/* SQL Column & Operator Autocomplete Suggestions */}
+              {showSuggestions && sqlSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full z-40 bg-white dark:bg-slate-900 border-b border-x border-slate-200 dark:border-slate-700 shadow-lg px-2 py-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] text-slate-400 mr-1 select-none">Suggest:</span>
+                  {sqlSuggestions.map((s, idx) => (
+                    <button
+                      key={`${s.kind}-${s.label}`}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySqlSuggestion(s.insertText);
+                      }}
+                      className={`text-[11px] px-2 py-0.5 rounded-md border transition-colors flex items-center gap-1 ${
+                        idx === activeSuggestionIdx
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-900/50 dark:border-indigo-500 dark:text-indigo-200'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span className="font-mono">{s.label}</span>
+                      <span className="text-[9px] uppercase opacity-60">
+                        {s.kind === 'column' ? 'col' : s.kind === 'operator' ? 'op' : 'kw'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -946,11 +1012,15 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                   {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                     const rowIdx = virtualRow.index;
                     const searchMatch = isPaged && hasActiveSearch ? sortedPagedSearchResults[rowIdx] : undefined;
-                    const actualRowIdx = searchMatch ? searchMatch.rowIndex : rowIdx;
+                    const actualRowIdx = searchMatch
+                      ? searchMatch.rowIndex
+                      : isPaged && pagedSortedIndices
+                        ? (pagedSortedIndices[rowIdx] ?? rowIdx)
+                        : rowIdx;
                     const row = isPaged
                       ? hasActiveSearch
                         ? searchMatch?.row
-                        : getCachedTablePage(node.id, Math.floor(rowIdx / pageSize))?.[rowIdx % pageSize]
+                        : getCachedTablePage(node.id, Math.floor(actualRowIdx / pageSize))?.[actualRowIdx % pageSize]
                       : sortedRows[rowIdx];
 
                     if (!row) {

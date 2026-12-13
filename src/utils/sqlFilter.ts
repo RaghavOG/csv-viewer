@@ -454,3 +454,85 @@ export function compileRowFilter(query: string, headers: string[]): CompiledFilt
     };
   }
 }
+
+export interface SqlSuggestion {
+  label: string;
+  insertText: string;
+  kind: 'column' | 'operator' | 'keyword';
+}
+
+const SQL_OPERATOR_SUGGESTIONS: SqlSuggestion[] = [
+  { label: '=', insertText: '= ', kind: 'operator' },
+  { label: '>=', insertText: '>= ', kind: 'operator' },
+  { label: '<=', insertText: '<= ', kind: 'operator' },
+  { label: '>', insertText: '> ', kind: 'operator' },
+  { label: '<', insertText: '< ', kind: 'operator' },
+  { label: '!=', insertText: '!= ', kind: 'operator' },
+  { label: 'LIKE', insertText: "LIKE '%%'", kind: 'keyword' },
+  { label: 'CONTAINS', insertText: "CONTAINS ''", kind: 'keyword' },
+  { label: 'IN (...)', insertText: 'IN ()', kind: 'keyword' },
+  { label: 'IS NOT NULL', insertText: 'IS NOT NULL ', kind: 'keyword' },
+];
+
+export function formatSqlColumnIdent(header: string): string {
+  return /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(header) ? header : `[${header}]`;
+}
+
+/**
+ * Context-aware SQL autocomplete suggestions based on the table's column headers.
+ */
+export function getSqlSuggestions(
+  query: string,
+  headers: string[]
+): { suggestions: SqlSuggestion[]; replaceStart: number } {
+  const raw = query;
+  const trimmed = raw.trim();
+
+  // Check if the user just finished typing a column name + space (suggest operators)
+  const afterColMatch = raw.match(/(?:^|\b(?:where|and|or|not)\s+|\()\s*(\[[^\]]+\]|`[^`]+`|[a-zA-Z0-9_ ]+?)\s+$/i);
+  if (afterColMatch) {
+    const candidate = afterColMatch[1].replace(/^[[`]|[\]`]$/g, '').trim();
+    if (resolveColumnIndex(candidate, headers) !== -1) {
+      return { suggestions: SQL_OPERATOR_SUGGESTIONS, replaceStart: raw.length };
+    }
+  }
+
+  // Extract the partial token being typed at the end (after whitespace, '(', '[', '`')
+  const tokenMatch = raw.match(/(?:^|[\s(`\[])([^\s(`\[\]=<>!,'"]*)$/);
+  const partial = (tokenMatch?.[1] ?? '').toLowerCase();
+  const replaceStart = raw.length - (tokenMatch?.[1]?.length ?? 0);
+
+  // If user just finished a value (e.g. `Overall >= 90 `), suggest AND / OR
+  if (/(?:=|!=|<>|>=|<=|>|<|like\s+'[^']*'|in\s*\([^)]*\)|null)\s+$/i.test(raw) && !partial) {
+    return {
+      suggestions: [
+        { label: 'AND', insertText: 'AND ', kind: 'keyword' },
+        { label: 'OR', insertText: 'OR ', kind: 'keyword' },
+      ],
+      replaceStart: raw.length,
+    };
+  }
+
+  // Suggest matching column names (or all columns if at start / after WHERE / AND / OR / ()
+  const atClauseBoundary =
+    trimmed === '' || /(?:^|\b(?:where|and|or|not)|[(])$/i.test(raw.slice(0, replaceStart).trim());
+
+  if (!atClauseBoundary && !partial) {
+    return { suggestions: [], replaceStart: raw.length };
+  }
+
+  const colSuggestions: SqlSuggestion[] = headers
+    .filter((h) => !partial || h.toLowerCase().includes(partial))
+    .slice(0, 8)
+    .map((h) => ({
+      label: h,
+      insertText: `${formatSqlColumnIdent(h)} `,
+      kind: 'column',
+    }));
+
+  // If they started typing `[` or `` ` ``, replace from that bracket/backtick too
+  const bracketBefore = raw[replaceStart - 1];
+  const adjustedStart = bracketBefore === '[' || bracketBefore === '`' ? replaceStart - 1 : replaceStart;
+
+  return { suggestions: colSuggestions, replaceStart: adjustedStart };
+}
