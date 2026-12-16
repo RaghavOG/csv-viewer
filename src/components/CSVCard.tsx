@@ -14,6 +14,8 @@ import {
   Minimize2,
   Trash2,
   Plus,
+  Minus,
+  Pencil,
   MoreVertical,
   AlignLeft,
   AlignCenter,
@@ -126,6 +128,8 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const [editingTitleVal, setEditingTitleVal] = useState(node.title);
   const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [cellEditValue, setCellEditValue] = useState('');
+  const [editingHeaderCol, setEditingHeaderCol] = useState<number | null>(null);
+  const [headerEditValue, setHeaderEditValue] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showColumnMenu, setShowColumnMenu] = useState<number | null>(null);
@@ -434,6 +438,35 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       : [...hidden, colIdx];
     onUpdate({ hiddenColumns: newHidden });
     setShowColumnMenu(null);
+  };
+
+  // Column spacing (horizontal cell padding in px)
+  const colSpacing = node.columnSpacing ?? 12;
+  const MIN_COL_SPACING = 4;
+  const MAX_COL_SPACING = 48;
+  const COL_SPACING_STEP = 4;
+
+  const handleAdjustColumnSpacing = (delta: number) => {
+    const next = Math.min(MAX_COL_SPACING, Math.max(MIN_COL_SPACING, colSpacing + delta));
+    onUpdate({ columnSpacing: next });
+  };
+
+  // Rename column header
+  const handleStartHeaderEdit = (colIdx: number) => {
+    setEditingHeaderCol(colIdx);
+    setHeaderEditValue(node.headers[colIdx] ?? '');
+    setShowColumnMenu(null);
+  };
+
+  const handleSaveHeader = () => {
+    if (editingHeaderCol === null) return;
+    const trimmed = headerEditValue.trim();
+    if (trimmed && trimmed !== node.headers[editingHeaderCol]) {
+      const newHeaders = [...node.headers];
+      newHeaders[editingHeaderCol] = trimmed;
+      onUpdate({ headers: newHeaders });
+    }
+    setEditingHeaderCol(null);
   };
 
   // Delete column
@@ -911,25 +944,47 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                       return (
                         <th
                           key={colIdx}
-                          className="px-3 py-2 text-slate-700 dark:text-slate-200 font-semibold group/th border-r border-slate-200/80 dark:border-slate-700/80 last:border-r-0 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
+                          style={{ paddingLeft: `${colSpacing}px`, paddingRight: `${colSpacing}px` }}
+                          className="py-2 text-slate-700 dark:text-slate-200 font-semibold group/th border-r border-slate-200/80 dark:border-slate-700/80 last:border-r-0 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
                         >
                           <div className={`flex items-center justify-between gap-1.5 ${align === 'right' ? 'flex-row-reverse' : ''}`}>
-                            <div
-                              onClick={() => handleSort(colIdx)}
-                              className="flex items-center gap-1 cursor-pointer truncate max-w-[180px]"
-                              title={`Sort by ${colName} (Type: ${colType})`}
-                            >
-                              <span className="truncate">{colName}</span>
-                              {isSorted ? (
-                                node.sortDirection === 'asc' ? (
-                                  <ArrowUp className="w-3 h-3 text-indigo-500" />
+                            {editingHeaderCol === colIdx ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={headerEditValue}
+                                onChange={(e) => setHeaderEditValue(e.target.value)}
+                                onClick={(e) => e.stopPropagation()}
+                                onBlur={handleSaveHeader}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveHeader();
+                                  if (e.key === 'Escape') setEditingHeaderCol(null);
+                                }}
+                                aria-label={`Edit column name ${colName}`}
+                                className="w-full min-w-[60px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-400 outline-none text-slate-900 dark:text-slate-100 text-xs font-semibold"
+                              />
+                            ) : (
+                              <div
+                                onClick={() => handleSort(colIdx)}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  handleStartHeaderEdit(colIdx);
+                                }}
+                                className="flex items-center gap-1 cursor-pointer truncate max-w-[180px]"
+                                title={`Click to sort by ${colName} (Type: ${colType}) · Double-click to rename`}
+                              >
+                                <span className="truncate">{colName}</span>
+                                {isSorted ? (
+                                  node.sortDirection === 'asc' ? (
+                                    <ArrowUp className="w-3 h-3 text-indigo-500" />
+                                  ) : (
+                                    <ArrowDown className="w-3 h-3 text-indigo-500" />
+                                  )
                                 ) : (
-                                  <ArrowDown className="w-3 h-3 text-indigo-500" />
-                                )
-                              ) : (
-                                <ArrowUpDown className="w-2.5 h-2.5 text-slate-400 opacity-0 group-hover/th:opacity-100 transition-opacity" />
-                              )}
-                            </div>
+                                  <ArrowUpDown className="w-2.5 h-2.5 text-slate-400 opacity-0 group-hover/th:opacity-100 transition-opacity" />
+                                )}
+                              </div>
+                            )}
 
                             {/* Column Options Menu Button */}
                             <div className="relative">
@@ -938,6 +993,8 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                   e.stopPropagation();
                                   setShowColumnMenu(showColumnMenu === colIdx ? null : colIdx);
                                 }}
+                                aria-label={`Column options for ${colName}`}
+                                title="Column options"
                                 className="p-0.5 rounded opacity-0 group-hover/th:opacity-100 hover:bg-slate-300 dark:hover:bg-slate-600 transition-opacity text-slate-500 dark:text-slate-400"
                               >
                                 <MoreVertical className="w-3 h-3" />
@@ -974,6 +1031,14 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                       <AlignRight className="w-3.5 h-3.5" />
                                     </button>
                                   </div>
+
+                                  <button
+                                    onClick={() => handleStartHeaderEdit(colIdx)}
+                                    className="w-full px-3 py-1.5 text-xs text-left hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Rename Column</span>
+                                  </button>
 
                                   <button
                                     onClick={() => handleToggleColumnHide(colIdx)}
@@ -1082,7 +1147,8 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                 }
                               }}
                               onMouseLeave={() => onHoverCell(null)}
-                              className={`px-3 py-1.5 border-r border-slate-100 dark:border-slate-800 last:border-r-0 max-w-[240px] truncate ${
+                              style={{ paddingLeft: `${colSpacing}px`, paddingRight: `${colSpacing}px` }}
+                              className={`py-1.5 border-r border-slate-100 dark:border-slate-800 last:border-r-0 max-w-[240px] truncate ${
                                 align === 'right'
                                   ? 'text-right'
                                   : align === 'center'
@@ -1344,7 +1410,35 @@ export const CSVCard: React.FC<CSVCardProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2 text-[10px]">
+            <div className="flex items-center gap-3 text-[10px]">
+              <div className="flex items-center gap-1" title="Adjust space between columns">
+                <span className="text-slate-400">Col Space:</span>
+                <button
+                  onClick={() => handleAdjustColumnSpacing(-COL_SPACING_STEP)}
+                  disabled={colSpacing <= MIN_COL_SPACING}
+                  aria-label="Decrease column spacing"
+                  title="Decrease space between columns"
+                  className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <button
+                  onClick={() => onUpdate({ columnSpacing: 12 })}
+                  title="Reset column spacing to default (12px)"
+                  className="font-mono font-semibold text-slate-600 dark:text-slate-300 min-w-[26px] text-center hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                >
+                  {colSpacing}px
+                </button>
+                <button
+                  onClick={() => handleAdjustColumnSpacing(COL_SPACING_STEP)}
+                  disabled={colSpacing >= MAX_COL_SPACING}
+                  aria-label="Increase column spacing"
+                  title="Increase space between columns"
+                  className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
               <span className="text-slate-400">
                 Delimiter: <span className="font-mono font-semibold">{node.delimiter === '\t' ? 'TAB' : node.delimiter}</span>
               </span>

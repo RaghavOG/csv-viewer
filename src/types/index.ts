@@ -29,6 +29,8 @@ export interface CSVNode {
   searchQuery: string;
   hiddenColumns: number[];
   columnAlignments: Record<number, 'left' | 'center' | 'right'>;
+  /** Horizontal cell padding (in px) controlling space between columns (default 12) */
+  columnSpacing?: number;
   hasHeaderRow: boolean;
   showStats: boolean;
   viewMode: 'table' | 'chart';

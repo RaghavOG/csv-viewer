@@ -54,4 +54,53 @@ test.describe('CSVee Canvas E2E Tests', () => {
     const newZoom = await zoomText.textContent();
     expect(newZoom).not.toBe('100%');
   });
+
+  test('edits a column name via double-click and column menu', async ({ page }) => {
+    const firstTable = page.locator('table').first();
+    await expect(firstTable).toBeVisible();
+
+    const firstHeader = firstTable.locator('thead th').nth(1);
+    const originalName = (await firstHeader.locator('span.truncate').textContent())?.trim();
+    expect(originalName).toBeTruthy();
+
+    // Double-click to rename
+    await firstHeader.locator('div.cursor-pointer').dblclick();
+    const input = firstHeader.locator('input[type="text"]');
+    await expect(input).toBeVisible();
+    await input.fill('Renamed Col');
+    await input.press('Enter');
+
+    await expect(firstHeader.locator('span.truncate')).toHaveText('Renamed Col');
+
+    // Rename again via column options menu
+    await firstHeader.hover();
+    await firstHeader.locator('button[aria-label="Column options for Renamed Col"]').click();
+    await firstHeader.locator('button:has-text("Rename Column")').click();
+
+    const menuInput = firstHeader.locator('input[type="text"]');
+    await expect(menuInput).toBeVisible();
+    await menuInput.fill('Final Col');
+    await menuInput.press('Enter');
+
+    await expect(firstHeader.locator('span.truncate')).toHaveText('Final Col');
+  });
+
+  test('increases and decreases space between columns', async ({ page }) => {
+    const increaseBtn = page.locator('button[aria-label="Increase column spacing"]').first();
+    const decreaseBtn = page.locator('button[aria-label="Decrease column spacing"]').first();
+    const firstHeader = page.locator('table').first().locator('thead th').nth(1);
+    const firstCell = page.locator('table').first().locator('tbody tr').nth(1).locator('td').nth(1);
+
+    await expect(firstHeader).toHaveCSS('padding-left', '12px');
+    await expect(firstCell).toHaveCSS('padding-left', '12px');
+
+    await increaseBtn.click();
+    await expect(firstHeader).toHaveCSS('padding-left', '16px');
+    await expect(firstCell).toHaveCSS('padding-left', '16px');
+
+    await decreaseBtn.click();
+    await decreaseBtn.click();
+    await expect(firstHeader).toHaveCSS('padding-left', '8px');
+    await expect(firstCell).toHaveCSS('padding-left', '8px');
+  });
 });
