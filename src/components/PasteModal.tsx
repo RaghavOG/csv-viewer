@@ -1,13 +1,23 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { X, Upload, Clipboard, Sparkles } from 'lucide-react';
+import { X, Upload, Clipboard, Sparkles, FileSpreadsheet, BookOpen, FileText, FileCode } from 'lucide-react';
+import { NodeType } from '@/types';
 import { parseCSVData } from '@/utils/csvParser';
+import { CODE_LANGUAGES, detectLanguageFromFilename, highlightCodeLine } from '@/utils/codeHighlight';
+import { renderMarkdown } from '@/utils/markdownRenderer';
 
 interface PasteModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialMode?: NodeType;
   onAddTable: (tableData: { title: string; headers: string[]; rows: any[][]; delimiter: string }) => void;
+  onAddDocument?: (docData: {
+    title: string;
+    nodeType: 'markdown' | 'text' | 'code';
+    content: string;
+    codeLanguage?: string;
+  }) => void;
 }
 
 const SAMPLE_TEMPLATES = [
@@ -33,10 +43,33 @@ EMP-106,Liam O'Connor,Customer Support,Support Engineering Lead,Dublin,98000,Act
   },
 ];
 
-export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTable }) => {
+export const PasteModal: React.FC<PasteModalProps> = ({
+  isOpen,
+  onClose,
+  initialMode = 'csv',
+  onAddTable,
+  onAddDocument,
+}) => {
+  const [mode, setMode] = useState<NodeType>(initialMode);
   const [rawText, setRawText] = useState('');
   const [title, setTitle] = useState('New Table');
   const [delimiter, setDelimiter] = useState('auto');
+  const [codeLanguage, setCodeLanguage] = useState('typescript');
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setTitle(
+        initialMode === 'markdown'
+          ? 'Markdown Note'
+          : initialMode === 'text'
+            ? 'Text Note'
+            : initialMode === 'code'
+              ? 'Code Snippet'
+              : 'New Table'
+      );
+    }
+  }, [isOpen, initialMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -51,19 +84,43 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
 
   if (!isOpen) return null;
 
-  const parsed = rawText.trim() ? parseCSVData(rawText, delimiter) : null;
+  const parsed = mode === 'csv' && rawText.trim() ? parseCSVData(rawText, delimiter) : null;
+
+  const handleModeChange = (nextMode: NodeType) => {
+    setMode(nextMode);
+    if (title === 'New Table' || title === 'Markdown Note' || title === 'Text Note' || title === 'Code Snippet') {
+      setTitle(
+        nextMode === 'markdown'
+          ? 'Markdown Note'
+          : nextMode === 'text'
+            ? 'Text Note'
+            : nextMode === 'code'
+              ? 'Code Snippet'
+              : 'New Table'
+      );
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!rawText.trim()) return;
 
-    const res = parseCSVData(rawText, delimiter);
-    onAddTable({
-      title: title.trim() || 'New Table',
-      headers: res.headers,
-      rows: res.rows,
-      delimiter: res.delimiter,
-    });
+    if (mode === 'csv') {
+      const res = parseCSVData(rawText, delimiter);
+      onAddTable({
+        title: title.trim() || 'New Table',
+        headers: res.headers,
+        rows: res.rows,
+        delimiter: res.delimiter,
+      });
+    } else if (onAddDocument) {
+      onAddDocument({
+        title: title.trim() || (mode === 'markdown' ? 'Markdown Note' : mode === 'code' ? 'Code Snippet' : 'Text Note'),
+        nodeType: mode,
+        content: rawText,
+        codeLanguage: mode === 'code' ? codeLanguage : undefined,
+      });
+    }
     setRawText('');
     setTitle('New Table');
     onClose();
@@ -72,6 +129,18 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    if (ext === 'md' || ext === 'markdown') {
+      setMode('markdown');
+    } else if (['ts', 'tsx', 'js', 'jsx', 'py', 'sql', 'html', 'css', 'sh', 'yml', 'yaml', 'go', 'rs'].includes(ext)) {
+      setMode('code');
+      setCodeLanguage(detectLanguageFromFilename(file.name));
+    } else if (ext === 'txt') {
+      setMode('text');
+    } else {
+      setMode('csv');
+    }
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -108,11 +177,39 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
 
         {/* Content */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
-          {/* Title and Delimiter */}
+          {/* Card Type Switcher */}
+          <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            {[
+              { id: 'csv' as const, label: 'CSV / Table', icon: FileSpreadsheet },
+              { id: 'markdown' as const, label: 'Markdown', icon: BookOpen },
+              { id: 'text' as const, label: 'Plain Text', icon: FileText },
+              { id: 'code' as const, label: 'Code', icon: FileCode },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleModeChange(tab.id)}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all ${
+                    active
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Title and Delimiter / Language */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Dataset / Table Title
+                {mode === 'csv' ? 'Dataset / Table Title' : 'Card Title'}
               </label>
               <input
                 type="text"
@@ -123,22 +220,47 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Delimiter
-              </label>
-              <select
-                value={delimiter}
-                onChange={(e) => setDelimiter(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="auto">Auto-detect (CSV, TSV, ;, |)</option>
-                <option value=",">Comma (,)</option>
-                <option value="&#9;">Tab (\t)</option>
-                <option value=";">Semicolon (;)</option>
-                <option value="|">Pipe (|)</option>
-              </select>
-            </div>
+            {mode === 'csv' ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Delimiter
+                </label>
+                <select
+                  value={delimiter}
+                  onChange={(e) => setDelimiter(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="auto">Auto-detect (CSV, TSV, ;, |)</option>
+                  <option value=",">Comma (,)</option>
+                  <option value="&#9;">Tab (\t)</option>
+                  <option value=";">Semicolon (;)</option>
+                  <option value="|">Pipe (|)</option>
+                </select>
+              </div>
+            ) : mode === 'code' ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Language
+                </label>
+                <select
+                  value={codeLanguage}
+                  onChange={(e) => setCodeLanguage(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {CODE_LANGUAGES.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="flex items-end pb-2 text-xs text-slate-400">
+                {mode === 'markdown'
+                  ? 'Supports headings, lists, tables, code blocks, and links.'
+                  : 'Clean plain text note with search, replace, and word count.'}
+              </div>
+            )}
           </div>
 
           {/* Quick Sample Presets */}
@@ -165,13 +287,27 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
           {/* Text Area */}
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              Paste Raw CSV, TSV, or JSON
+              {mode === 'csv'
+                ? 'Paste Raw CSV, TSV, or JSON'
+                : mode === 'markdown'
+                  ? 'Paste or Write Markdown'
+                  : mode === 'code'
+                    ? 'Paste or Write Code'
+                    : 'Paste or Write Plain Text'}
             </label>
             <textarea
               rows={7}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder="Paste comma-separated, tab-separated (from Excel/Sheets), or JSON data here..."
+              placeholder={
+                mode === 'csv'
+                  ? 'Paste comma-separated, tab-separated (from Excel/Sheets), or JSON data here...'
+                  : mode === 'markdown'
+                    ? '# Heading\n\n- **Bold** item\n- [ ] Task item\n\n```ts\nconst hello = "world";\n```'
+                    : mode === 'code'
+                      ? 'Paste TypeScript, Python, SQL, JSON, or any code snippet here...'
+                      : 'Paste logs, notes, or plain text here...'
+              }
               className="w-full p-3 font-mono text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -185,7 +321,7 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
                   Or select a file from your computer
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Supports .csv, .tsv, .txt, .json
+                  Supports .csv, .tsv, .json, .md, .txt, .ts, .js, .py, .sql, and more
                 </p>
               </div>
             </div>
@@ -193,7 +329,7 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
               Choose File
               <input
                 type="file"
-                accept=".csv,.tsv,.txt,.json"
+                accept=".csv,.tsv,.txt,.json,.md,.markdown,.ts,.tsx,.js,.jsx,.py,.sql,.html,.css,.sh,.yml,.yaml,.go,.rs"
                 onChange={handleFileUpload}
                 className="hidden"
               />
@@ -201,6 +337,30 @@ export const PasteModal: React.FC<PasteModalProps> = ({ isOpen, onClose, onAddTa
           </div>
 
           {/* Live Preview */}
+          {mode === 'markdown' && rawText.trim() && (
+            <div className="space-y-1.5 pt-2">
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Markdown Live Preview:
+              </div>
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 max-h-40 overflow-auto text-xs text-slate-700 dark:text-slate-300">
+                {renderMarkdown(rawText)}
+              </div>
+            </div>
+          )}
+
+          {mode === 'code' && rawText.trim() && (
+            <div className="space-y-1.5 pt-2">
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Code Preview ({codeLanguage}):
+              </div>
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 max-h-40 overflow-auto font-mono text-[11px] bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200">
+                {rawText.split(/\r?\n/).slice(0, 12).map((line, i) => (
+                  <div key={i}>{highlightCodeLine(line, codeLanguage)}</div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {parsed && (
             <div className="space-y-1.5 pt-2">
               <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">

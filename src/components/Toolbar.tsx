@@ -21,6 +21,7 @@ import {
   Users,
   Check,
   Trash2,
+  FileCode,
 } from 'lucide-react';
 
 const GithubIcon = ({ className = 'w-3.5 h-3.5' }: { className?: string }) => (
@@ -39,6 +40,7 @@ interface ToolbarProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenPasteModal: () => void;
+  onOpenDocModal?: () => void;
   onUploadFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onAddSample: () => void;
   onOpenDiffModal: () => void;
@@ -60,6 +62,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   theme,
   onToggleTheme,
   onOpenPasteModal,
+  onOpenDocModal,
   onUploadFile,
   onAddSample,
   onOpenDiffModal,
@@ -122,16 +125,29 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <span>Paste CSV</span>
           </button>
 
+          {/* Paste Markdown / Text / Code */}
+          {onOpenDocModal && (
+            <button
+              onClick={onOpenDocModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors"
+              title="Paste or write Markdown, Plain Text, or Code"
+              aria-label="New Note or Code"
+            >
+              <FileCode className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="hidden sm:inline">Note / Code</span>
+            </button>
+          )}
+
           {/* Upload File */}
           <label
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
-            title="Upload CSV / TSV / JSON file (Async Worker parsing)"
+            title="Upload CSV / TSV / JSON / Markdown / Code file"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Upload</span>
             <input
               type="file"
-              accept=".csv,.tsv,.txt,.json"
+              accept=".csv,.tsv,.txt,.json,.md,.markdown,.ts,.tsx,.js,.jsx,.py,.sql,.html,.css,.sh,.yml,.yaml,.go,.rs"
               onChange={onUploadFile}
               className="hidden"
             />

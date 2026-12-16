@@ -6,6 +6,10 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  ChevronsLeftRight,
   Search,
   Download,
   BarChart2,
@@ -145,6 +149,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const [replaceValue, setReplaceValue] = useState('');
   const [replaceStatus, setReplaceStatus] = useState<string | null>(null);
   const [dedupeStatus, setDedupeStatus] = useState<string | null>(null);
+  const [targetColPos, setTargetColPos] = useState('');
 
   const resizeRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -510,6 +515,71 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       : [...hidden, colIdx];
     onUpdate({ hiddenColumns: newHidden });
     setShowColumnMenu(null);
+  };
+
+  // Collapse / expand column
+  const handleToggleColumnCollapse = (colIdx: number) => {
+    const collapsed = node.collapsedColumns || [];
+    const newCollapsed = collapsed.includes(colIdx)
+      ? collapsed.filter((i) => i !== colIdx)
+      : [...collapsed, colIdx];
+    onUpdate({ collapsedColumns: newCollapsed });
+    setShowColumnMenu(null);
+  };
+
+  // Reorder / change column number (1-indexed targetPos -> 0-indexed toIdx)
+  const handleMoveColumn = (fromIdx: number, toIdx: number) => {
+    if (isPaged) return;
+    const maxIdx = node.headers.length - 1;
+    const clampedTo = Math.max(0, Math.min(maxIdx, toIdx));
+    if (clampedTo === fromIdx) {
+      setShowColumnMenu(null);
+      return;
+    }
+
+    const moveItem = <T,>(arr: T[]): T[] => {
+      const copy = [...arr];
+      const [item] = copy.splice(fromIdx, 1);
+      copy.splice(clampedTo, 0, item);
+      return copy;
+    };
+
+    const remapIndex = (idx: number): number => {
+      if (idx === fromIdx) return clampedTo;
+      if (fromIdx < clampedTo && idx > fromIdx && idx <= clampedTo) return idx - 1;
+      if (fromIdx > clampedTo && idx >= clampedTo && idx < fromIdx) return idx + 1;
+      return idx;
+    };
+
+    const newHeaders = moveItem(node.headers);
+    const newRows = node.rows.map((r) => moveItem(r));
+    const newHidden = (node.hiddenColumns || []).map(remapIndex);
+    const newCollapsed = (node.collapsedColumns || []).map(remapIndex);
+    const newAlignments: Record<number, 'left' | 'center' | 'right'> = {};
+    Object.entries(node.columnAlignments || {}).forEach(([k, v]) => {
+      newAlignments[remapIndex(Number(k))] = v;
+    });
+
+    const updates: Partial<CSVNode> = {
+      headers: newHeaders,
+      rows: newRows,
+      hiddenColumns: newHidden,
+      collapsedColumns: newCollapsed,
+      columnAlignments: newAlignments,
+      sortColumn: node.sortColumn !== null ? remapIndex(node.sortColumn) : null,
+    };
+
+    if (node.chartConfig) {
+      updates.chartConfig = {
+        ...node.chartConfig,
+        xCol: remapIndex(node.chartConfig.xCol),
+        yCol: remapIndex(node.chartConfig.yCol),
+      };
+    }
+
+    onUpdate(updates);
+    setShowColumnMenu(null);
+    setTargetColPos('');
   };
 
   // Column spacing (horizontal cell padding in px)
@@ -1065,6 +1135,19 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                     {/* Column Headers */}
                     {node.headers.map((colName, colIdx) => {
                       if (node.hiddenColumns?.includes(colIdx)) return null;
+                      if (node.collapsedColumns?.includes(colIdx)) {
+                        return (
+                          <th
+                            key={colIdx}
+                            onClick={() => handleToggleColumnCollapse(colIdx)}
+                            title={`Expand column: ${colName}`}
+                            aria-label={`Expand column ${colName}`}
+                            className="w-7 min-w-[28px] max-w-[28px] px-1 py-2 text-center cursor-pointer bg-slate-200/70 dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-slate-500 dark:text-slate-400 border-r border-slate-200/80 dark:border-slate-700/80 last:border-r-0 transition-colors select-none"
+                          >
+                            <ChevronRight className="w-3 h-3 mx-auto" />
+                          </th>
+                        );
+                      }
                       const align = node.columnAlignments?.[colIdx] || 'left';
                       const colType = columnTypes[colIdx];
                       const isSorted = node.sortColumn === colIdx;
@@ -1119,7 +1202,9 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setShowColumnMenu(showColumnMenu === colIdx ? null : colIdx);
+                                  const opening = showColumnMenu !== colIdx;
+                                  setShowColumnMenu(opening ? colIdx : null);
+                                  if (opening) setTargetColPos(String(colIdx + 1));
                                 }}
                                 aria-label={`Column options for ${colName}`}
                                 title="Column options"
@@ -1131,7 +1216,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                               {showColumnMenu === colIdx && (
                                 <div
                                   onClick={(e) => e.stopPropagation()}
-                                  className="absolute left-0 top-6 z-50 w-44 bg-white dark:bg-slate-800 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 py-1 text-slate-700 dark:text-slate-300 font-normal animate-in fade-in zoom-in-95"
+                                  className="absolute left-0 top-6 z-50 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 py-1 text-slate-700 dark:text-slate-300 font-normal animate-in fade-in zoom-in-95"
                                 >
                                   <div className="px-3 py-1 text-[10px] text-slate-400 uppercase tracking-wider font-semibold border-b border-slate-100 dark:border-slate-700/60">
                                     Alignment
@@ -1160,12 +1245,77 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                     </button>
                                   </div>
 
+                                  <div className="px-3 py-1 text-[10px] text-slate-400 uppercase tracking-wider font-semibold border-b border-slate-100 dark:border-slate-700/60">
+                                    Position (#{colIdx + 1} of {node.headers.length})
+                                  </div>
+                                  <div className="px-2 py-1.5 border-b border-slate-100 dark:border-slate-700/60 space-y-1.5">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        onClick={() => handleMoveColumn(colIdx, colIdx - 1)}
+                                        disabled={isPaged || colIdx === 0}
+                                        title="Move column left"
+                                        aria-label="Move column left"
+                                        className="flex-1 py-1 px-1.5 rounded text-[11px] bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center gap-1"
+                                      >
+                                        <ArrowLeft className="w-3 h-3" />
+                                        <span>Left</span>
+                                      </button>
+                                      <button
+                                        onClick={() => handleMoveColumn(colIdx, colIdx + 1)}
+                                        disabled={isPaged || colIdx === node.headers.length - 1}
+                                        title="Move column right"
+                                        aria-label="Move column right"
+                                        className="flex-1 py-1 px-1.5 rounded text-[11px] bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center gap-1"
+                                      >
+                                        <span>Right</span>
+                                        <ArrowRight className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                    {!isPaged && (
+                                      <div className="flex items-center gap-1">
+                                        <span className="text-[10px] text-slate-400 shrink-0">Col #</span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={node.headers.length}
+                                          value={targetColPos}
+                                          onChange={(e) => setTargetColPos(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              const num = parseInt(targetColPos, 10);
+                                              if (!isNaN(num)) handleMoveColumn(colIdx, num - 1);
+                                            }
+                                          }}
+                                          aria-label={`Set column number for ${colName}`}
+                                          className="w-full px-1.5 py-0.5 text-[11px] rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-indigo-400"
+                                        />
+                                        <button
+                                          onClick={() => {
+                                            const num = parseInt(targetColPos, 10);
+                                            if (!isNaN(num)) handleMoveColumn(colIdx, num - 1);
+                                          }}
+                                          className="px-2 py-0.5 rounded text-[11px] bg-indigo-600 hover:bg-indigo-700 text-white font-medium shrink-0"
+                                        >
+                                          Move
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+
                                   <button
                                     onClick={() => handleStartHeaderEdit(colIdx)}
                                     className="w-full px-3 py-1.5 text-xs text-left hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                     <span>Rename Column</span>
+                                  </button>
+
+                                  <button
+                                    onClick={() => handleToggleColumnCollapse(colIdx)}
+                                    className="w-full px-3 py-1.5 text-xs text-left hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2"
+                                  >
+                                    <ChevronsLeftRight className="w-3.5 h-3.5" />
+                                    <span>Collapse Column</span>
                                   </button>
 
                                   <button
@@ -1258,6 +1408,18 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                         {/* Row Cells */}
                         {row.map((cellValue, colIdx) => {
                           if (node.hiddenColumns?.includes(colIdx)) return null;
+                          if (node.collapsedColumns?.includes(colIdx)) {
+                            return (
+                              <td
+                                key={colIdx}
+                                onClick={() => handleToggleColumnCollapse(colIdx)}
+                                title={`Collapsed column: ${node.headers[colIdx]} (click to expand)`}
+                                className="w-7 min-w-[28px] max-w-[28px] px-1 py-1.5 text-center cursor-pointer bg-slate-50/70 dark:bg-slate-900/60 text-slate-300 dark:text-slate-600 border-r border-slate-100 dark:border-slate-800 last:border-r-0 select-none"
+                              >
+                                ·
+                              </td>
+                            );
+                          }
                           const align = node.columnAlignments?.[colIdx] || 'left';
                           const isEditing = editingCell?.row === actualRowIdx && editingCell?.col === colIdx;
 
@@ -1507,7 +1669,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 Stats:
               </span>
               {node.headers.map((h, colIdx) => {
-                if (node.hiddenColumns?.includes(colIdx)) return null;
+                if (node.hiddenColumns?.includes(colIdx) || node.collapsedColumns?.includes(colIdx)) return null;
                 const stats = columnStats[colIdx];
                 if (!stats) return null;
 
@@ -1568,6 +1730,16 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 >
                   <Sparkles className="w-3 h-3 text-amber-500" />
                   <span>{dedupeStatus ?? 'Dedupe'}</span>
+                </button>
+              )}
+
+              {(node.collapsedColumns?.length ?? 0) > 0 && (
+                <button
+                  onClick={() => onUpdate({ collapsedColumns: [] })}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 text-[10px]"
+                >
+                  <ChevronsLeftRight className="w-3 h-3" />
+                  <span>Expand {node.collapsedColumns!.length} col{node.collapsedColumns!.length > 1 ? 's' : ''}</span>
                 </button>
               )}
 

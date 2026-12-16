@@ -1,4 +1,5 @@
 export type ColumnType = 'text' | 'number' | 'currency' | 'date' | 'boolean' | 'url' | 'email';
+export type NodeType = 'csv' | 'markdown' | 'text' | 'code';
 
 export type CellValue = string | number | boolean | null;
 export type TableRow = CellValue[];
@@ -6,6 +7,18 @@ export type TableRow = CellValue[];
 export interface CSVNode {
   id: string;
   title: string;
+  /** Card type: 'csv' (default) or document types 'markdown' | 'text' | 'code' */
+  nodeType?: NodeType;
+  /** Raw content when nodeType is 'markdown' | 'text' | 'code' */
+  content?: string;
+  /** Language identifier when nodeType is 'code' */
+  codeLanguage?: string;
+  /** View/edit mode for document/code cards */
+  docViewMode?: 'view' | 'edit' | 'split';
+  /** Font size in px for document/code cards */
+  docFontSize?: number;
+  /** Use monospace font in plain text cards */
+  docMono?: boolean;
   x: number;
   y: number;
   width: number;
@@ -28,6 +41,8 @@ export interface CSVNode {
   sortDirection: 'asc' | 'desc' | null;
   searchQuery: string;
   hiddenColumns: number[];
+  /** Collapsed column indices (rendered as narrow expandable strips) */
+  collapsedColumns?: number[];
   columnAlignments: Record<number, 'left' | 'center' | 'right'>;
   /** Horizontal cell padding (in px) controlling space between columns (default 12) */
   columnSpacing?: number;

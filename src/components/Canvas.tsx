@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { CSVNode, ConnectorArrow, PeerCursor } from '@/types';
+import { CSVNode, ConnectorArrow, PeerCursor, NodeType } from '@/types';
 import { SAMPLE_NODES } from '@/utils/sampleData';
 import { parseCSVAsync, streamCSVFile } from '@/utils/csvParser';
+import { detectLanguageFromFilename } from '@/utils/codeHighlight';
 import {
   saveTablesToStorage,
   loadTablesFromStorage,
@@ -14,6 +15,7 @@ import {
 } from '@/utils/storage';
 import { CollabManager } from '@/utils/collaboration';
 import { CSVCard } from './CSVCard';
+import { DocumentCard } from './DocumentCard';
 import { CanvasConnectors } from './CanvasConnectors';
 import { PeerCursors } from './PeerCursors';
 import { Toolbar } from './Toolbar';
@@ -98,6 +100,7 @@ export const Canvas: React.FC = () => {
 
   // Modals
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
+  const [pasteModalMode, setPasteModalMode] = useState<NodeType>('csv');
   const [isDiffModalOpen, setIsDiffModalOpen] = useState(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
@@ -300,6 +303,60 @@ export const Canvas: React.FC = () => {
         columnAlignments: {},
         hasHeaderRow: true,
         showStats: true,
+        viewMode: 'table',
+      };
+
+      setNodes((prev) => {
+        const next = [...prev, newNode];
+        collabRef.current?.broadcastNodes(next);
+        return next;
+      });
+      setSelectedNodeId(newNode.id);
+    },
+    [screenToWorld]
+  );
+
+  // Add a Markdown, Plain Text, or Code card
+  const addNewDocument = useCallback(
+    (
+      data: {
+        title: string;
+        nodeType: 'markdown' | 'text' | 'code';
+        content: string;
+        codeLanguage?: string;
+      },
+      clientCoords?: { x: number; y: number }
+    ) => {
+      const pos = clientCoords || mousePosRef.current;
+      const worldPos = screenToWorld(pos.x, pos.y);
+      const colors: CSVNode['color'][] = ['indigo', 'emerald', 'sky', 'amber', 'rose', 'purple', 'slate'];
+      const randomColor = colors[Math.floor(Math.random() * colors.length)];
+
+      const newNode: CSVNode = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        title: data.title,
+        nodeType: data.nodeType,
+        content: data.content,
+        codeLanguage: data.codeLanguage,
+        docViewMode: data.nodeType === 'text' ? 'edit' : 'view',
+        docFontSize: 13,
+        x: Math.round(worldPos.x - 240),
+        y: Math.round(worldPos.y - 160),
+        width: 540,
+        height: 420,
+        headers: [],
+        rows: [],
+        delimiter: ',',
+        color: randomColor,
+        isMinimized: false,
+        isMaximized: false,
+        sortColumn: null,
+        sortDirection: null,
+        searchQuery: '',
+        hiddenColumns: [],
+        columnAlignments: {},
+        hasHeaderRow: false,
+        showStats: false,
         viewMode: 'table',
       };
 
@@ -626,6 +683,29 @@ export const Canvas: React.FC = () => {
 
   // Async File Upload via Toolbar or Drag & Drop (streamed in chunks for multi-GB support)
   const processUploadedFile = async (file: File, clientCoords?: { x: number; y: number }) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const isMarkdownFile = ext === 'md' || ext === 'markdown';
+    const isTextFile = ext === 'txt';
+    const isCodeFile = ['ts', 'tsx', 'js', 'jsx', 'py', 'sql', 'html', 'css', 'sh', 'yml', 'yaml', 'go', 'rs'].includes(ext);
+
+    if (isMarkdownFile || isTextFile || isCodeFile) {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const content = (event.target?.result as string) || '';
+        addNewDocument(
+          {
+            title: file.name.replace(/\.[^/.]+$/, ''),
+            nodeType: isMarkdownFile ? 'markdown' : isCodeFile ? 'code' : 'text',
+            content,
+            codeLanguage: isCodeFile ? detectLanguageFromFilename(file.name) : undefined,
+          },
+          clientCoords
+        );
+      };
+      reader.readAsText(file);
+      return;
+    }
+
     const isWorkspaceFile = file.name.endsWith('.csvee') || file.name.endsWith('.planecsv');
 
     if (isWorkspaceFile || file.name.endsWith('.json')) {
@@ -864,7 +944,14 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
         onFitAll={handleFitAll}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onOpenPasteModal={() => setIsPasteModalOpen(true)}
+        onOpenPasteModal={() => {
+          setPasteModalMode('csv');
+          setIsPasteModalOpen(true);
+        }}
+        onOpenDocModal={() => {
+          setPasteModalMode('markdown');
+          setIsPasteModalOpen(true);
+        }}
         onUploadFile={handleToolbarUpload}
         onAddSample={handleAddSample}
         onOpenDiffModal={() => setIsDiffModalOpen(true)}
@@ -899,22 +986,37 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
         {/* Live Collaborator Cursors Layer */}
         <PeerCursors cursors={Array.from(peers.values())} />
 
-        {/* CSV Tables */}
-        {nodes.map((node) => (
-          <CSVCard
-            key={node.id}
-            node={node}
-            zoom={zoom}
-            isSelected={selectedNodeId === node.id}
-            onSelect={() => setSelectedNodeId(node.id)}
-            onUpdate={(updates) => handleUpdateNode(node.id, updates)}
-            onDelete={() => handleDeleteNode(node.id)}
-            onDuplicate={() => handleDuplicateNode(node)}
-            onStartDrag={(e) => handleStartDragNode(e, node)}
-            onHoverCell={(info) => setHoveredCell(info)}
-            onStartConnecting={handleStartConnecting}
-          />
-        ))}
+        {/* CSV Tables & Document / Code Cards */}
+        {nodes.map((node) =>
+          node.nodeType && node.nodeType !== 'csv' ? (
+            <DocumentCard
+              key={node.id}
+              node={node}
+              zoom={zoom}
+              isSelected={selectedNodeId === node.id}
+              onSelect={() => setSelectedNodeId(node.id)}
+              onUpdate={(updates) => handleUpdateNode(node.id, updates)}
+              onDelete={() => handleDeleteNode(node.id)}
+              onDuplicate={() => handleDuplicateNode(node)}
+              onStartDrag={(e) => handleStartDragNode(e, node)}
+              onStartConnecting={handleStartConnecting}
+            />
+          ) : (
+            <CSVCard
+              key={node.id}
+              node={node}
+              zoom={zoom}
+              isSelected={selectedNodeId === node.id}
+              onSelect={() => setSelectedNodeId(node.id)}
+              onUpdate={(updates) => handleUpdateNode(node.id, updates)}
+              onDelete={() => handleDeleteNode(node.id)}
+              onDuplicate={() => handleDuplicateNode(node)}
+              onStartDrag={(e) => handleStartDragNode(e, node)}
+              onHoverCell={(info) => setHoveredCell(info)}
+              onStartConnecting={handleStartConnecting}
+            />
+          )
+        )}
       </div>
 
       {/* Screen-Centered Welcome Empty State Card (Always in viewport center when workspace cleared) */}
@@ -961,21 +1063,23 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
       <PasteModal
         isOpen={isPasteModalOpen}
         onClose={() => setIsPasteModalOpen(false)}
+        initialMode={pasteModalMode}
         onAddTable={(data) => addNewTable(data)}
+        onAddDocument={(docData) => addNewDocument(docData)}
       />
 
       {/* Diff / Compare Modal */}
       <DiffModal
         isOpen={isDiffModalOpen}
         onClose={() => setIsDiffModalOpen(false)}
-        nodes={nodes}
+        nodes={nodes.filter((n) => !n.nodeType || n.nodeType === 'csv')}
       />
 
       {/* Join / VLOOKUP Modal */}
       <JoinModal
         isOpen={isJoinModalOpen}
         onClose={() => setIsJoinModalOpen(false)}
-        nodes={nodes}
+        nodes={nodes.filter((n) => !n.nodeType || n.nodeType === 'csv')}
         onJoinTables={(data) => addNewTable(data)}
       />
 

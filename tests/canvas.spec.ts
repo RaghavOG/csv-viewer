@@ -154,4 +154,72 @@ test.describe('CSVee Canvas E2E Tests', () => {
     await dedupeBtn.click();
     await expect(dedupeBtn).toContainText('Removed 1');
   });
+
+  test('reorders column by column number and collapses/expands a column', async ({ page }) => {
+    const firstTable = page.locator('table').first();
+    const col1Header = firstTable.locator('thead th').nth(1);
+    const col2Header = firstTable.locator('thead th').nth(2);
+
+    const col1Name = (await col1Header.locator('span.truncate').textContent())?.trim() || '';
+    const col2Name = (await col2Header.locator('span.truncate').textContent())?.trim() || '';
+    expect(col1Name).toBeTruthy();
+    expect(col2Name).toBeTruthy();
+
+    // Move column 1 to column #3 using the Col # input
+    await col1Header.hover();
+    await col1Header.locator(`button[aria-label="Column options for ${col1Name}"]`).click();
+    const posInput = col1Header.locator(`input[aria-label="Set column number for ${col1Name}"]`);
+    await posInput.fill('3');
+    await col1Header.locator('button:has-text("Move")').click();
+
+    await expect(firstTable.locator('thead th').nth(1).locator('span.truncate')).toHaveText(col2Name);
+    await expect(firstTable.locator('thead th').nth(3).locator('span.truncate')).toHaveText(col1Name);
+
+    // Collapse column 1 (which now holds col2Name)
+    const newCol1 = firstTable.locator('thead th').nth(1);
+    await newCol1.hover();
+    await newCol1.locator(`button[aria-label="Column options for ${col2Name}"]`).click();
+    await newCol1.locator('button:has-text("Collapse Column")').click();
+
+    const expandBtn = firstTable.locator(`thead th[aria-label="Expand column ${col2Name}"]`);
+    await expect(expandBtn).toBeVisible();
+    await expandBtn.click();
+    await expect(firstTable.locator('thead th').nth(1).locator('span.truncate')).toHaveText(col2Name);
+  });
+
+  test('creates and edits Markdown, Plain Text, and Code cards', async ({ page }) => {
+    // 1. Markdown card
+    await page.locator('button[aria-label="New Note or Code"]').click();
+    await page.locator('textarea').fill('# Project Plan\n\n- **Shipped** feature');
+    await page.locator('button:has-text("Drop onto Canvas")').click();
+
+    await expect(page.locator('text=Project Plan').first()).toBeVisible();
+    await expect(page.locator('strong:has-text("Shipped")')).toBeVisible();
+
+    // Switch to Edit mode and append text
+    await page.locator('button[aria-label="Edit mode"]').last().click();
+    const mdEditor = page.locator('textarea').last();
+    await mdEditor.fill('# Updated Plan\n\n- **Done**');
+    await page.locator('button[aria-label="View mode"]').last().click();
+    await expect(page.locator('text=Updated Plan').first()).toBeVisible();
+
+    // 2. Code card (JSON)
+    await page.locator('button[aria-label="New Note or Code"]').click();
+    await page.getByRole('button', { name: 'Code', exact: true }).click();
+    await page.locator('select').first().selectOption('json');
+    await page.locator('textarea').fill('{"hello":"world","count":42}');
+    await page.locator('button:has-text("Drop onto Canvas")').click();
+
+    await expect(page.locator('button:has-text("Format JSON")')).toBeVisible();
+    await page.locator('button:has-text("Format JSON")').click();
+    await expect(page.getByText('"hello"').first()).toBeVisible();
+
+    // 3. Plain Text card
+    await page.locator('button[aria-label="New Note or Code"]').click();
+    await page.locator('button:has-text("Plain Text")').click();
+    await page.locator('textarea').fill('Quick office notes line 1');
+    await page.locator('button:has-text("Drop onto Canvas")').click();
+
+    await expect(page.locator('textarea:has-text("Quick office notes line 1")')).toBeVisible();
+  });
 });
