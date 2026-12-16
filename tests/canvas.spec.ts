@@ -222,4 +222,15 @@ test.describe('CSVee Canvas E2E Tests', () => {
 
     await expect(page.locator('textarea:has-text("Quick office notes line 1")')).toBeVisible();
   });
+
+  test('auto-detects Markdown when pasted into Paste CSV modal', async ({ page }) => {
+    await page.locator('button:has-text("Paste CSV")').click();
+    await page.locator('textarea').fill('# Smart Detected Heading\n\n- **Auto** switched to Markdown');
+
+    await expect(page.getByTestId('auto-detected-badge')).toContainText('Markdown');
+    await page.locator('button:has-text("Drop onto Canvas")').click();
+
+    await expect(page.locator('text=Smart Detected Heading').first()).toBeVisible();
+    await expect(page.locator('strong:has-text("Auto")')).toBeVisible();
+  });
 });

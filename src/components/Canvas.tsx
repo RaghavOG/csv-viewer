@@ -5,6 +5,7 @@ import { CSVNode, ConnectorArrow, PeerCursor, NodeType } from '@/types';
 import { SAMPLE_NODES } from '@/utils/sampleData';
 import { parseCSVAsync, streamCSVFile } from '@/utils/csvParser';
 import { detectLanguageFromFilename } from '@/utils/codeHighlight';
+import { detectContentType } from '@/utils/contentDetector';
 import {
   saveTablesToStorage,
   loadTablesFromStorage,
@@ -370,7 +371,7 @@ export const Canvas: React.FC = () => {
     [screenToWorld]
   );
 
-  // Global Clipboard Paste (`Ctrl+V` on canvas)
+  // Global Clipboard Paste (`Ctrl+V` on canvas) with intelligent content detection
   useEffect(() => {
     const handlePaste = async (e: ClipboardEvent) => {
       const target = e.target as HTMLElement;
@@ -381,20 +382,30 @@ export const Canvas: React.FC = () => {
       const text = e.clipboardData?.getData('text');
       if (!text || !text.trim()) return;
 
-      const parsed = await parseCSVAsync(text);
-      if (parsed && parsed.rows.length > 0) {
-        addNewTable({
-          title: `Pasted Table (${parsed.rows.length.toLocaleString()} rows)`,
-          headers: parsed.headers,
-          rows: parsed.rows,
-          delimiter: parsed.delimiter,
+      const detected = detectContentType(text);
+      if (detected.nodeType === 'csv') {
+        const parsed = await parseCSVAsync(text);
+        if (parsed && parsed.rows.length > 0) {
+          addNewTable({
+            title: `Pasted Table (${parsed.rows.length.toLocaleString()} rows)`,
+            headers: parsed.headers,
+            rows: parsed.rows,
+            delimiter: parsed.delimiter,
+          });
+        }
+      } else {
+        addNewDocument({
+          title: detected.suggestedTitle || 'Pasted Note',
+          nodeType: detected.nodeType,
+          content: text,
+          codeLanguage: detected.codeLanguage,
         });
       }
     };
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [addNewTable]);
+  }, [addNewTable, addNewDocument]);
 
   // Delete a node
   const handleDeleteNode = useCallback((id: string) => {

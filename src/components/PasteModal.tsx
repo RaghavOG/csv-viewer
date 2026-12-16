@@ -6,6 +6,7 @@ import { NodeType } from '@/types';
 import { parseCSVData } from '@/utils/csvParser';
 import { CODE_LANGUAGES, detectLanguageFromFilename, highlightCodeLine } from '@/utils/codeHighlight';
 import { renderMarkdown } from '@/utils/markdownRenderer';
+import { detectContentType } from '@/utils/contentDetector';
 
 interface PasteModalProps {
   isOpen: boolean;
@@ -55,10 +56,14 @@ export const PasteModal: React.FC<PasteModalProps> = ({
   const [title, setTitle] = useState('New Table');
   const [delimiter, setDelimiter] = useState('auto');
   const [codeLanguage, setCodeLanguage] = useState('typescript');
+  const [manualModeSelected, setManualModeSelected] = useState(false);
+  const [autoDetectedLabel, setAutoDetectedLabel] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
+      setManualModeSelected(false);
+      setAutoDetectedLabel(null);
       setTitle(
         initialMode === 'markdown'
           ? 'Markdown Note'
@@ -87,6 +92,8 @@ export const PasteModal: React.FC<PasteModalProps> = ({
   const parsed = mode === 'csv' && rawText.trim() ? parseCSVData(rawText, delimiter) : null;
 
   const handleModeChange = (nextMode: NodeType) => {
+    setManualModeSelected(true);
+    setAutoDetectedLabel(null);
     setMode(nextMode);
     if (title === 'New Table' || title === 'Markdown Note' || title === 'Text Note' || title === 'Code Snippet') {
       setTitle(
@@ -98,6 +105,32 @@ export const PasteModal: React.FC<PasteModalProps> = ({
               ? 'Code Snippet'
               : 'New Table'
       );
+    }
+  };
+
+  const handleTextChange = (nextText: string) => {
+    setRawText(nextText);
+    if (!manualModeSelected && nextText.trim().length >= 6) {
+      const detected = detectContentType(nextText);
+      setMode(detected.nodeType);
+      if (detected.codeLanguage) {
+        setCodeLanguage(detected.codeLanguage);
+      }
+      const labelMap: Record<NodeType, string> = {
+        csv: 'CSV / Table',
+        markdown: 'Markdown',
+        text: 'Plain Text',
+        code: `Code (${detected.codeLanguage ?? 'text'})`,
+      };
+      setAutoDetectedLabel(labelMap[detected.nodeType]);
+      if (
+        detected.suggestedTitle &&
+        (title === 'New Table' || title === 'Markdown Note' || title === 'Text Note' || title === 'Code Snippet')
+      ) {
+        setTitle(detected.suggestedTitle);
+      }
+    } else if (!nextText.trim()) {
+      setAutoDetectedLabel(null);
     }
   };
 
@@ -286,19 +319,29 @@ export const PasteModal: React.FC<PasteModalProps> = ({
 
           {/* Text Area */}
           <div>
-            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              {mode === 'csv'
-                ? 'Paste Raw CSV, TSV, or JSON'
-                : mode === 'markdown'
-                  ? 'Paste or Write Markdown'
-                  : mode === 'code'
-                    ? 'Paste or Write Code'
-                    : 'Paste or Write Plain Text'}
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                {mode === 'csv'
+                  ? 'Paste Raw CSV, TSV, or JSON'
+                  : mode === 'markdown'
+                    ? 'Paste or Write Markdown'
+                    : mode === 'code'
+                      ? 'Paste or Write Code'
+                      : 'Paste or Write Plain Text'}
+              </label>
+              {autoDetectedLabel && (
+                <span
+                  data-testid="auto-detected-badge"
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                >
+                  Auto-detected: {autoDetectedLabel}
+                </span>
+              )}
+            </div>
             <textarea
               rows={7}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
+              onChange={(e) => handleTextChange(e.target.value)}
               placeholder={
                 mode === 'csv'
                   ? 'Paste comma-separated, tab-separated (from Excel/Sheets), or JSON data here...'

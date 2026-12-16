@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { parseCSVData, formatCellValue, calculateColumnStats, exportToCSV, exportToJSON } from '../src/utils/csvParser';
 import { evaluateFormula } from '../src/utils/formulaEngine';
+import { detectContentType } from '../src/utils/contentDetector';
 
 test.describe('CSV Parser Unit Tests', () => {
   test('parses comma-separated values correctly', () => {
@@ -83,5 +84,46 @@ test.describe('Spreadsheet Formula Engine Unit Tests', () => {
   test('evaluates arithmetic expressions =Price + Tax', () => {
     const res = evaluateFormula('=Price + Tax', headers, currentRow, allRows);
     expect(res).toBe(330);
+  });
+});
+
+test.describe('Content Type Detector Unit Tests', () => {
+  test('detects CSV and TSV as csv', () => {
+    expect(detectContentType('Name,Age,Role\nAlice,30,Dev\nBob,25,PM').nodeType).toBe('csv');
+    expect(detectContentType('ID\tItem\n1\tBook\n2\tPen').nodeType).toBe('csv');
+  });
+
+  test('detects JSON array of objects as csv and single object as json code', () => {
+    expect(detectContentType('[{"id":1,"name":"A"},{"id":2,"name":"B"}]').nodeType).toBe('csv');
+    const objRes = detectContentType('{"app":"CSVee","version":1}');
+    expect(objRes.nodeType).toBe('code');
+    expect(objRes.codeLanguage).toBe('json');
+  });
+
+  test('detects Markdown headings, lists, and fenced blocks', () => {
+    const md = detectContentType('# Release Notes\n\n- **Added** smart paste\n- [x] Tested');
+    expect(md.nodeType).toBe('markdown');
+    expect(md.suggestedTitle).toBe('Release Notes');
+
+    const mdWithCommas = detectContentType('- First item, with comma\n- Second item, with comma');
+    expect(mdWithCommas.nodeType).toBe('markdown');
+  });
+
+  test('detects TypeScript, Python, and SQL code', () => {
+    const ts = detectContentType('const sum = (a: number, b: number) => {\n  return a + b;\n};');
+    expect(ts.nodeType).toBe('code');
+
+    const py = detectContentType('def greet(name):\n    return f"Hello {name}"');
+    expect(py.nodeType).toBe('code');
+    expect(py.codeLanguage).toBe('python');
+
+    const sql = detectContentType('SELECT id, name FROM users WHERE active = true;');
+    expect(sql.nodeType).toBe('code');
+    expect(sql.codeLanguage).toBe('sql');
+  });
+
+  test('falls back to plain text for prose with stray commas', () => {
+    const txt = detectContentType('Hello team,\nPlease review the notes before 5pm.\nThanks!');
+    expect(txt.nodeType).toBe('text');
   });
 });
