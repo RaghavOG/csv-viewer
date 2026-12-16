@@ -103,4 +103,55 @@ test.describe('CSVee Canvas E2E Tests', () => {
     await expect(firstHeader).toHaveCSS('padding-left', '8px');
     await expect(firstCell).toHaveCSS('padding-left', '8px');
   });
+
+  test('toggles cell text wrapping', async ({ page }) => {
+    const wrapBtn = page.locator('button[aria-label="Toggle text wrapping"]').first();
+    const firstCell = page.locator('table').first().locator('tbody tr').nth(1).locator('td').nth(1);
+
+    await expect(firstCell).toHaveClass(/truncate/);
+    await wrapBtn.click();
+    await expect(firstCell).toHaveClass(/whitespace-normal/);
+    await wrapBtn.click();
+    await expect(firstCell).toHaveClass(/truncate/);
+  });
+
+  test('find and replace updates matching cell values', async ({ page }) => {
+    const firstCell = page.locator('table').first().locator('tbody tr').nth(1).locator('td').nth(1);
+    const originalText = (await firstCell.textContent())?.trim() || '';
+    expect(originalText.length).toBeGreaterThan(0);
+
+    await page.locator('button[title="Search rows"]').first().click();
+    await page.locator('input[placeholder*="Search text or SQL"]').first().fill(originalText);
+    await page.locator('button[aria-label="Toggle Find and Replace"]').first().click();
+    await page.locator('input[aria-label="Replace with"]').first().fill('REPLACED_VAL');
+    await page.locator('button:has-text("Replace All")').first().click();
+
+    await page.locator('button:has-text("Clear")').first().click();
+    await expect(firstCell).toContainText('REPLACED_VAL');
+  });
+
+  test('duplicates table, deletes a row, and deduplicates rows', async ({ page }) => {
+    const initialTables = await page.locator('table').count();
+    await page.locator('button[aria-label="Duplicate Table"]').first().click();
+    await expect(page.locator('table')).toHaveCount(initialTables + 1);
+
+    // Delete first data row on the first table
+    const firstRowIndexCell = page.locator('table').first().locator('tbody tr').nth(1).locator('td').first();
+    const firstDataCell = page.locator('table').first().locator('tbody tr').nth(1).locator('td').nth(1);
+    const firstVal = (await firstDataCell.textContent())?.trim();
+
+    await firstRowIndexCell.hover();
+    await page.locator('button[aria-label="Delete row 1"]').first().click();
+    if (firstVal) {
+      await expect(firstDataCell).not.toHaveText(firstVal);
+    }
+
+    // Add two empty rows and deduplicate
+    const addRowBtn = page.locator('button:has-text("Row")').first();
+    await addRowBtn.click();
+    await addRowBtn.click();
+    const dedupeBtn = page.locator('button[aria-label="Remove duplicate rows"]').first();
+    await dedupeBtn.click();
+    await expect(dedupeBtn).toContainText('Removed 1');
+  });
 });

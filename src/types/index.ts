@@ -31,6 +31,8 @@ export interface CSVNode {
   columnAlignments: Record<number, 'left' | 'center' | 'right'>;
   /** Horizontal cell padding (in px) controlling space between columns (default 12) */
   columnSpacing?: number;
+  /** Wrap long cell text across multiple lines instead of truncating */
+  wrapText?: boolean;
   hasHeaderRow: boolean;
   showStats: boolean;
   viewMode: 'table' | 'chart';

@@ -30,6 +30,11 @@ import {
   Calculator,
   Palette,
   FunctionSquare,
+  WrapText,
+  CopyPlus,
+  Replace,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { CSVNode, ColumnType, TableRow } from '@/types';
 import {
@@ -120,6 +125,7 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   onSelect,
   onUpdate,
   onDelete,
+  onDuplicate,
   onStartDrag,
   onHoverCell,
   onStartConnecting,
@@ -135,6 +141,10 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const [showColumnMenu, setShowColumnMenu] = useState<number | null>(null);
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [copiedExport, setCopiedExport] = useState(false);
+  const [showReplace, setShowReplace] = useState(false);
+  const [replaceValue, setReplaceValue] = useState('');
+  const [replaceStatus, setReplaceStatus] = useState<string | null>(null);
+  const [dedupeStatus, setDedupeStatus] = useState<string | null>(null);
 
   const resizeRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -409,6 +419,68 @@ export const CSVCard: React.FC<CSVCardProps> = ({
   const handleAddRow = () => {
     const emptyRow = Array(node.headers.length).fill('');
     onUpdate({ rows: [...node.rows, emptyRow] });
+  };
+
+  // Delete single row
+  const handleDeleteRow = (rowIdx: number) => {
+    if (isPaged) return;
+    const newRows = node.rows.filter((_, idx) => idx !== rowIdx);
+    onUpdate({ rows: newRows });
+  };
+
+  // Remove exact duplicate rows
+  const handleDeduplicateRows = () => {
+    if (isPaged) return;
+    const seen = new Set<string>();
+    const uniqueRows: TableRow[] = [];
+    let removed = 0;
+
+    for (const row of node.rows) {
+      const key = JSON.stringify(row);
+      if (seen.has(key)) {
+        removed++;
+      } else {
+        seen.add(key);
+        uniqueRows.push(row);
+      }
+    }
+
+    if (removed > 0) {
+      onUpdate({ rows: uniqueRows });
+    }
+    setDedupeStatus(removed > 0 ? `Removed ${removed}` : 'No dupes');
+    setTimeout(() => setDedupeStatus(null), 2000);
+  };
+
+  // Find & Replace across all cells (non-paged, text search mode)
+  const handleReplaceAll = () => {
+    const query = node.searchQuery;
+    if (isPaged || !query || compiledFilter.mode === 'sql') return;
+
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    let count = 0;
+
+    const newRows = node.rows.map((row) =>
+      row.map((cell) => {
+        if (cell === null || cell === undefined) return cell;
+        const str = String(cell);
+        const matches = str.match(regex);
+        if (!matches || matches.length === 0) return cell;
+        count += matches.length;
+        const replaced = str.replace(regex, replaceValue);
+        if (typeof cell === 'number' && replaced.trim() !== '' && !isNaN(Number(replaced))) {
+          return Number(replaced);
+        }
+        return replaced;
+      })
+    );
+
+    if (count > 0) {
+      onUpdate({ rows: newRows });
+    }
+    setReplaceStatus(`Replaced ${count}`);
+    setTimeout(() => setReplaceStatus(null), 2000);
   };
 
   // Add new column
@@ -795,6 +867,16 @@ export const CSVCard: React.FC<CSVCardProps> = ({
             )}
           </div>
 
+          {/* Duplicate Table */}
+          <button
+            onClick={onDuplicate}
+            className="p-1.5 rounded-lg hover:bg-white/20 text-white/80 hover:text-white transition-colors"
+            title="Duplicate Table"
+            aria-label="Duplicate Table"
+          >
+            <CopyPlus className="w-3.5 h-3.5" />
+          </button>
+
           {/* Minimize / Expand */}
           <button
             onClick={() => onUpdate({ isMinimized: !node.isMinimized })}
@@ -818,68 +900,114 @@ export const CSVCard: React.FC<CSVCardProps> = ({
       {/* Main Body (Collapsed if minimized) */}
       {!node.isMinimized && (
         <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-slate-900 rounded-b-2xl overflow-hidden">
-          {/* Secondary Toolbar (Search + Quick Actions) */}
+          {/* Secondary Toolbar (Search + Find & Replace) */}
           {showSearch && (
-            <div className="relative px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              {hasActiveSearch && compiledFilter.mode === 'sql' && (
-                <span
-                  title={compiledFilter.isValid ? 'SQL WHERE filter active' : compiledFilter.error}
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                    compiledFilter.isValid
-                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
-                  }`}
-                >
-                  SQL
-                </span>
-              )}
-              <input
-                ref={searchInputRef}
-                type="text"
-                placeholder="Search text or SQL (e.g. Overall >= 90 AND Name LIKE '%a%')"
-                value={node.searchQuery}
-                onFocus={() => setShowSuggestions(true)}
-                onBlur={() => setShowSuggestions(false)}
-                onChange={(e) => {
-                  onUpdate({ searchQuery: e.target.value });
-                  setShowSuggestions(true);
-                  setActiveSuggestionIdx(0);
-                }}
-                onKeyDown={(e) => {
-                  if (!showSuggestions || sqlSuggestions.length === 0) return;
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setActiveSuggestionIdx((i) => (i + 1) % sqlSuggestions.length);
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setActiveSuggestionIdx((i) => (i - 1 + sqlSuggestions.length) % sqlSuggestions.length);
-                  } else if (e.key === 'Tab') {
-                    e.preventDefault();
-                    const picked = sqlSuggestions[activeSuggestionIdx] ?? sqlSuggestions[0];
-                    if (picked) applySqlSuggestion(picked.insertText);
-                  } else if (e.key === 'Escape') {
-                    setShowSuggestions(false);
-                  }
-                }}
-                className="bg-transparent text-xs w-full text-slate-700 dark:text-slate-200 outline-none"
-              />
-              {node.searchQuery && (
-                <>
-                  {isPaged && (
-                    <span className="text-[10px] text-slate-400 shrink-0 whitespace-nowrap">
-                      {isSearchingPaged
-                        ? 'Scanning...'
-                        : `${sortedPagedSearchResults.length.toLocaleString()}${searchTruncated ? '+' : ''} matches`}
+            <div className="relative bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div className="px-3 py-2 flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                {hasActiveSearch && compiledFilter.mode === 'sql' && (
+                  <span
+                    title={compiledFilter.isValid ? 'SQL WHERE filter active' : compiledFilter.error}
+                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                      compiledFilter.isValid
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                    }`}
+                  >
+                    SQL
+                  </span>
+                )}
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Search text or SQL (e.g. Overall >= 90 AND Name LIKE '%a%')"
+                  value={node.searchQuery}
+                  onFocus={() => setShowSuggestions(true)}
+                  onBlur={() => setShowSuggestions(false)}
+                  onChange={(e) => {
+                    onUpdate({ searchQuery: e.target.value });
+                    setShowSuggestions(true);
+                    setActiveSuggestionIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!showSuggestions || sqlSuggestions.length === 0) return;
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setActiveSuggestionIdx((i) => (i + 1) % sqlSuggestions.length);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setActiveSuggestionIdx((i) => (i - 1 + sqlSuggestions.length) % sqlSuggestions.length);
+                    } else if (e.key === 'Tab') {
+                      e.preventDefault();
+                      const picked = sqlSuggestions[activeSuggestionIdx] ?? sqlSuggestions[0];
+                      if (picked) applySqlSuggestion(picked.insertText);
+                    } else if (e.key === 'Escape') {
+                      setShowSuggestions(false);
+                    }
+                  }}
+                  className="bg-transparent text-xs w-full text-slate-700 dark:text-slate-200 outline-none"
+                />
+                {!isPaged && compiledFilter.mode !== 'sql' && (
+                  <button
+                    onClick={() => setShowReplace(!showReplace)}
+                    className={`text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 shrink-0 transition-colors ${
+                      showReplace
+                        ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300'
+                        : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-300/80 dark:hover:bg-slate-600'
+                    }`}
+                    title="Toggle Find & Replace"
+                    aria-label="Toggle Find and Replace"
+                  >
+                    <Replace className="w-3 h-3" />
+                    <span>Replace</span>
+                  </button>
+                )}
+                {node.searchQuery && (
+                  <>
+                    {isPaged && (
+                      <span className="text-[10px] text-slate-400 shrink-0 whitespace-nowrap">
+                        {isSearchingPaged
+                          ? 'Scanning...'
+                          : `${sortedPagedSearchResults.length.toLocaleString()}${searchTruncated ? '+' : ''} matches`}
+                      </span>
+                    )}
+                    <button
+                      onClick={() => onUpdate({ searchQuery: '' })}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {showReplace && !isPaged && compiledFilter.mode !== 'sql' && (
+                <div className="px-3 pb-2 flex items-center gap-2 border-t border-slate-200/60 dark:border-slate-700/60 pt-1.5">
+                  <Replace className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  <input
+                    type="text"
+                    placeholder="Replace with..."
+                    value={replaceValue}
+                    onChange={(e) => setReplaceValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleReplaceAll();
+                    }}
+                    aria-label="Replace with"
+                    className="bg-white dark:bg-slate-900 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs w-full text-slate-700 dark:text-slate-200 outline-none focus:border-indigo-400"
+                  />
+                  {replaceStatus && (
+                    <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                      {replaceStatus}
                     </span>
                   )}
                   <button
-                    onClick={() => onUpdate({ searchQuery: '' })}
-                    className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                    onClick={handleReplaceAll}
+                    disabled={!node.searchQuery}
+                    className="text-[11px] px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:pointer-events-none text-white font-medium shrink-0 transition-colors"
                   >
-                    Clear
+                    Replace All
                   </button>
-                </>
+                </div>
               )}
 
               {/* SQL Column & Operator Autocomplete Suggestions */}
@@ -1110,11 +1238,21 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                     return (
                       <tr
                         key={actualRowIdx}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                        className="group/row hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                       >
                         {/* Row Index */}
                         <td className="w-12 px-2 py-1.5 text-[10px] text-slate-400 dark:text-slate-500 text-center border-r border-slate-100 dark:border-slate-800 select-none bg-slate-50/40 dark:bg-slate-900/40">
-                          {actualRowIdx + 1}
+                          <span className={!isPaged ? 'group-hover/row:hidden' : ''}>{actualRowIdx + 1}</span>
+                          {!isPaged && (
+                            <button
+                              onClick={() => handleDeleteRow(actualRowIdx)}
+                              title={`Delete row ${actualRowIdx + 1}`}
+                              aria-label={`Delete row ${actualRowIdx + 1}`}
+                              className="hidden group-hover/row:inline-flex items-center justify-center p-0.5 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                         </td>
 
                         {/* Row Cells */}
@@ -1148,7 +1286,11 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                               }}
                               onMouseLeave={() => onHoverCell(null)}
                               style={{ paddingLeft: `${colSpacing}px`, paddingRight: `${colSpacing}px` }}
-                              className={`py-1.5 border-r border-slate-100 dark:border-slate-800 last:border-r-0 max-w-[240px] truncate ${
+                              className={`py-1.5 border-r border-slate-100 dark:border-slate-800 last:border-r-0 ${
+                                node.wrapText
+                                  ? 'max-w-[320px] whitespace-normal break-words align-top'
+                                  : 'max-w-[240px] truncate'
+                              } ${
                                 align === 'right'
                                   ? 'text-right'
                                   : align === 'center'
@@ -1190,7 +1332,9 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                   target="_blank"
                                   rel="noreferrer"
                                   onClick={(e) => e.stopPropagation()}
-                                  className="text-blue-500 hover:text-blue-600 dark:text-blue-400 underline truncate block"
+                                  className={`text-blue-500 hover:text-blue-600 dark:text-blue-400 underline ${
+                                    node.wrapText ? 'break-all' : 'truncate block'
+                                  }`}
                                 >
                                   {formatted.display}
                                 </a>
@@ -1198,7 +1342,9 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                                 <a
                                   href={`mailto:${formatted.raw}`}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="text-sky-500 hover:text-sky-600 dark:text-sky-400 underline truncate block"
+                                  className={`text-sky-500 hover:text-sky-600 dark:text-sky-400 underline ${
+                                    node.wrapText ? 'break-all' : 'truncate block'
+                                  }`}
                                 >
                                   {formatted.display}
                                 </a>
@@ -1398,6 +1544,32 @@ export const CSVCard: React.FC<CSVCardProps> = ({
                 <Plus className="w-3 h-3" />
                 <span>Column</span>
               </button>
+
+              <button
+                onClick={() => onUpdate({ wrapText: !node.wrapText })}
+                aria-label="Toggle text wrapping"
+                title="Toggle cell text wrapping"
+                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] transition-colors ${
+                  node.wrapText
+                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300'
+                    : 'hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <WrapText className="w-3 h-3" />
+                <span>Wrap</span>
+              </button>
+
+              {!isPaged && (
+                <button
+                  onClick={handleDeduplicateRows}
+                  aria-label="Remove duplicate rows"
+                  title="Remove exact duplicate rows"
+                  className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] transition-colors"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-500" />
+                  <span>{dedupeStatus ?? 'Dedupe'}</span>
+                </button>
+              )}
 
               {node.hiddenColumns?.length > 0 && (
                 <button
