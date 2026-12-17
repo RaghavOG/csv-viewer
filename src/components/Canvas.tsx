@@ -18,6 +18,8 @@ import { CollabManager } from '@/utils/collaboration';
 import { CSVCard } from './CSVCard';
 import { DocumentCard } from './DocumentCard';
 import { CanvasConnectors } from './CanvasConnectors';
+import { CanvasDock, CanvasTool } from './CanvasDock';
+import { CanvasMinimap } from './CanvasMinimap';
 import { PeerCursors } from './PeerCursors';
 import { Toolbar } from './Toolbar';
 import { PasteModal } from './PasteModal';
@@ -33,6 +35,42 @@ export const Canvas: React.FC = () => {
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
+  const [activeTool, setActiveTool] = useState<CanvasTool>('select');
+  const [snapToGrid, setSnapToGrid] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(true);
+
+  // Undo / Redo history stacks for canvas nodes
+  const historyPastRef = useRef<CSVNode[][]>([]);
+  const historyFutureRef = useRef<CSVNode[][]>([]);
+  const [, setHistoryTick] = useState(0);
+
+  const pushHistory = useCallback((snapshot: CSVNode[]) => {
+    historyPastRef.current = [...historyPastRef.current.slice(-29), snapshot];
+    historyFutureRef.current = [];
+    setHistoryTick((t) => t + 1);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const past = historyPastRef.current;
+    if (past.length === 0) return;
+    const previous = past[past.length - 1];
+    historyPastRef.current = past.slice(0, -1);
+    historyFutureRef.current = [nodesRef.current, ...historyFutureRef.current.slice(0, 29)];
+    setNodes(previous);
+    collabRef.current?.broadcastNodes(previous);
+    setHistoryTick((t) => t + 1);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const future = historyFutureRef.current;
+    if (future.length === 0) return;
+    const next = future[0];
+    historyFutureRef.current = future.slice(1);
+    historyPastRef.current = [...historyPastRef.current.slice(-29), nodesRef.current];
+    setNodes(next);
+    collabRef.current?.broadcastNodes(next);
+    setHistoryTick((t) => t + 1);
+  }, []);
 
   // Nodes (Tables on the plane)
   const [nodes, setNodes] = useState<CSVNode[]>([]);
@@ -308,13 +346,14 @@ export const Canvas: React.FC = () => {
       };
 
       setNodes((prev) => {
+        pushHistory(prev);
         const next = [...prev, newNode];
         collabRef.current?.broadcastNodes(next);
         return next;
       });
       setSelectedNodeId(newNode.id);
     },
-    [screenToWorld]
+    [screenToWorld, pushHistory]
   );
 
   // Add a Markdown, Plain Text, or Code card
@@ -362,13 +401,14 @@ export const Canvas: React.FC = () => {
       };
 
       setNodes((prev) => {
+        pushHistory(prev);
         const next = [...prev, newNode];
         collabRef.current?.broadcastNodes(next);
         return next;
       });
       setSelectedNodeId(newNode.id);
     },
-    [screenToWorld]
+    [screenToWorld, pushHistory]
   );
 
   // Global Clipboard Paste (`Ctrl+V` on canvas) with intelligent content detection
@@ -410,6 +450,7 @@ export const Canvas: React.FC = () => {
   // Delete a node
   const handleDeleteNode = useCallback((id: string) => {
     setNodes((prev) => {
+      pushHistory(prev);
       const target = prev.find((n) => n.id === id);
       if (target?.isPaged) {
         void deleteTablePages(target.id, target.totalRows ?? 0, target.pageSize ?? DEFAULT_PAGE_SIZE);
@@ -423,31 +464,109 @@ export const Canvas: React.FC = () => {
       return next;
     });
     setArrows((prev) => prev.filter((a) => a.fromNodeId !== id && a.toNodeId !== id));
-  }, []);
+  }, [pushHistory]);
 
-  // Space key pan tool
+  // Quick-create blank cards (Excalidraw-style dock & shortcuts)
+  const handleQuickCreateTable = useCallback(() => {
+    addNewTable({
+      title: 'New Table',
+      headers: ['Column 1', 'Column 2', 'Column 3'],
+      rows: [
+        ['', '', ''],
+        ['', '', ''],
+        ['', '', ''],
+      ],
+      delimiter: ',',
+    });
+  }, [addNewTable]);
+
+  const handleQuickCreateDoc = useCallback(
+    (docType: 'markdown' | 'text' | 'code') => {
+      addNewDocument({
+        title: docType === 'markdown' ? 'Markdown Note' : docType === 'code' ? 'Code Snippet' : 'Quick Note',
+        nodeType: docType,
+        content:
+          docType === 'markdown'
+            ? '# New Note\n\n- Start writing **Markdown** here'
+            : docType === 'code'
+              ? '// Write or paste code here\n'
+              : '',
+        codeLanguage: docType === 'code' ? 'typescript' : undefined,
+      });
+    },
+    [addNewDocument]
+  );
+
+  // Excalidraw-style keyboard shortcuts & Space pan tool
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat) {
-        const target = e.target as HTMLElement;
-        if (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA') {
-          e.preventDefault();
-          setSpacePressed(true);
-        }
+      const target = e.target as HTMLElement;
+      const isTyping =
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable;
+
+      if (e.code === 'Space' && !e.repeat && !isTyping) {
+        e.preventDefault();
+        setSpacePressed(true);
       }
-      if ((e.key === 'Delete') && selectedNodeId) {
-        const target = e.target as HTMLElement;
-        if (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA') {
-          handleDeleteNode(selectedNodeId);
-          setSelectedNodeId(null);
-        }
-      }
+
       if (e.key === 'Escape') {
         setSelectedNodeId(null);
         setIsPasteModalOpen(false);
         setIsDiffModalOpen(false);
         setIsJoinModalOpen(false);
         setIsHelpOpen(false);
+        return;
+      }
+
+      if (isTyping) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedNodeId) {
+        e.preventDefault();
+        const selected = nodesRef.current.find((n) => n.id === selectedNodeId);
+        if (selected) {
+          const copyId = `card-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+          const copy: CSVNode = { ...selected, id: copyId, title: `${selected.title} (Copy)`, x: selected.x + 40, y: selected.y + 40 };
+          setNodes((prev) => {
+            pushHistory(prev);
+            const next = [...prev, copy];
+            collabRef.current?.broadcastNodes(next);
+            return next;
+          });
+          setSelectedNodeId(copyId);
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNodeId) {
+        e.preventDefault();
+        handleDeleteNode(selectedNodeId);
+        setSelectedNodeId(null);
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'v') setActiveTool('select');
+        else if (k === 'h') setActiveTool('hand');
+        else if (k === 'g') setSnapToGrid((s) => !s);
+        else if (k === 's') handleQuickCreateTable();
+        else if (k === 'm') handleQuickCreateDoc('markdown');
+        else if (k === 't') handleQuickCreateDoc('text');
+        else if (k === 'c') handleQuickCreateDoc('code');
       }
     };
 
@@ -463,7 +582,7 @@ export const Canvas: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [handleDeleteNode, selectedNodeId]);
+  }, [handleDeleteNode, selectedNodeId, handleUndo, handleRedo, pushHistory, handleQuickCreateTable, handleQuickCreateDoc]);
 
   // Mouse Wheel Zooming & Trackpad Panning
   const handleWheel = (e: React.WheelEvent) => {
@@ -506,16 +625,17 @@ export const Canvas: React.FC = () => {
   // Canvas Mouse Down
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
-    // Don't start canvas pan if clicking inside a card unless Space is held or middle-clicked
-    if (target.closest('.group\\/card') && !spacePressed && e.button !== 1) {
+    const isHandMode = activeTool === 'hand' || spacePressed;
+    // Don't start canvas pan if clicking inside a card unless Hand tool / Space is held or middle-clicked
+    if (target.closest('.group\\/card') && !isHandMode && e.button !== 1) {
       return;
     }
 
-    if (e.button === 1 || spacePressed || e.target === canvasRef.current) {
+    if (e.button === 1 || isHandMode || e.target === canvasRef.current) {
       e.preventDefault();
       setIsPanning(true);
       setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
-      setSelectedNodeId(null);
+      if (!isHandMode) setSelectedNodeId(null);
     }
   };
 
@@ -538,14 +658,18 @@ export const Canvas: React.FC = () => {
     if (draggingNode) {
       const deltaX = (e.clientX - draggingNode.startX) / zoom;
       const deltaY = (e.clientY - draggingNode.startY) / zoom;
+      const rawX = draggingNode.initialNodeX + deltaX;
+      const rawY = draggingNode.initialNodeY + deltaY;
+      const nextX = snapToGrid ? Math.round(rawX / 20) * 20 : Math.round(rawX);
+      const nextY = snapToGrid ? Math.round(rawY / 20) * 20 : Math.round(rawY);
 
       setNodes((prev) =>
         prev.map((node) => {
           if (node.id === draggingNode.id) {
             return {
               ...node,
-              x: Math.round(draggingNode.initialNodeX + deltaX),
-              y: Math.round(draggingNode.initialNodeY + deltaY),
+              x: nextX,
+              y: nextY,
             };
           }
           return node;
@@ -601,11 +725,18 @@ export const Canvas: React.FC = () => {
     }
   };
 
+  // Select node (z-index brings selected card to front without mutating array order)
+  const handleSelectNode = useCallback((id: string) => {
+    setSelectedNodeId(id);
+  }, []);
+
   // Start dragging a node
   const handleStartDragNode = (e: React.MouseEvent, node: CSVNode) => {
+    if (activeTool === 'hand' || spacePressed) return;
     e.stopPropagation();
     setIsPanning(false);
-    setSelectedNodeId(node.id);
+    handleSelectNode(node.id);
+    pushHistory(nodesRef.current);
     setDraggingNode({
       id: node.id,
       startX: e.clientX,
@@ -686,11 +817,12 @@ export const Canvas: React.FC = () => {
       y: node.y + 40,
     };
     setNodes((prev) => {
+      pushHistory(prev);
       const next = [...prev, copy];
       collabRef.current?.broadcastNodes(next);
       return next;
     });
-  }, []);
+  }, [pushHistory]);
 
   // Async File Upload via Toolbar or Drag & Drop (streamed in chunks for multi-GB support)
   const processUploadedFile = async (file: File, clientCoords?: { x: number; y: number }) => {
@@ -943,7 +1075,13 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       className={`relative w-full h-screen overflow-hidden select-none cursor-default bg-slate-50 dark:bg-[#080c14] canvas-dot-grid ${
-        spacePressed ? 'cursor-grab active:cursor-grabbing' : isPanning ? 'cursor-grabbing' : ''
+        activeTool === 'hand' || spacePressed
+          ? isPanning
+            ? 'cursor-grabbing'
+            : 'cursor-grab'
+          : isPanning
+            ? 'cursor-grabbing'
+            : ''
       }`}
     >
       {/* Top Floating App Toolbar */}
@@ -1005,7 +1143,7 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
               node={node}
               zoom={zoom}
               isSelected={selectedNodeId === node.id}
-              onSelect={() => setSelectedNodeId(node.id)}
+              onSelect={() => handleSelectNode(node.id)}
               onUpdate={(updates) => handleUpdateNode(node.id, updates)}
               onDelete={() => handleDeleteNode(node.id)}
               onDuplicate={() => handleDuplicateNode(node)}
@@ -1018,7 +1156,7 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
               node={node}
               zoom={zoom}
               isSelected={selectedNodeId === node.id}
-              onSelect={() => setSelectedNodeId(node.id)}
+              onSelect={() => handleSelectNode(node.id)}
               onUpdate={(updates) => handleUpdateNode(node.id, updates)}
               onDelete={() => handleDeleteNode(node.id)}
               onDuplicate={() => handleDuplicateNode(node)}
@@ -1099,6 +1237,42 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
         isOpen={isHelpOpen}
         onClose={() => setIsHelpOpen(false)}
       />
+
+      {/* Excalidraw-style Floating Bottom Dock */}
+      <CanvasDock
+        activeTool={activeTool}
+        onSelectTool={setActiveTool}
+        onCreateTable={handleQuickCreateTable}
+        onCreateMarkdown={() => handleQuickCreateDoc('markdown')}
+        onCreateText={() => handleQuickCreateDoc('text')}
+        onCreateCode={() => handleQuickCreateDoc('code')}
+        snapToGrid={snapToGrid}
+        onToggleSnapToGrid={() => setSnapToGrid((s) => !s)}
+        canUndo={historyPastRef.current.length > 0}
+        canRedo={historyFutureRef.current.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        showMinimap={showMinimap}
+        onToggleMinimap={() => setShowMinimap((m) => !m)}
+      />
+
+      {/* Excalidraw-style Canvas Mini-Map */}
+      {showMinimap && (
+        <CanvasMinimap
+          nodes={nodes}
+          selectedNodeId={selectedNodeId}
+          pan={pan}
+          zoom={zoom}
+          onPanTo={(worldX, worldY) => {
+            const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+            const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+            setPan({
+              x: Math.round(vw / 2 - worldX * zoom),
+              y: Math.round(vh / 2 - worldY * zoom),
+            });
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -234,11 +234,11 @@ export function renderMarkdown(markdown: string): React.ReactNode {
       continue;
     }
 
-    // Unordered / Task list
-    if (/^\s*[-*]\s+/.test(line)) {
+    // Unordered / Task list (supports -, *, and Unicode bullets • ◦ ▪)
+    if (/^\s*[-*•◦▪]\s+/.test(line)) {
       const items: { checked: boolean | null; text: string }[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        const raw = lines[i].replace(/^\s*[-*]\s+/, '');
+      while (i < lines.length && /^\s*[-*•◦▪]\s+/.test(lines[i])) {
+        const raw = lines[i].replace(/^\s*[-*•◦▪]\s+/, '');
         const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(raw);
         if (taskMatch) {
           items.push({ checked: taskMatch[1].toLowerCase() === 'x', text: taskMatch[2] });
@@ -292,7 +292,7 @@ export function renderMarkdown(markdown: string): React.ReactNode {
       !lines[i].trimStart().startsWith('```') &&
       !/^#{1,6}\s+/.test(lines[i]) &&
       !lines[i].trimStart().startsWith('>') &&
-      !/^\s*[-*]\s+/.test(lines[i]) &&
+      !/^\s*[-*•◦▪]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
     ) {

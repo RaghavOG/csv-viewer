@@ -46,7 +46,9 @@ export function detectContentType(raw: string): DetectedContent {
   const hasBoldOrStrike = /\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~/.test(text);
   const hasInlineCode = /`[^`\n]+`/.test(text);
   const hasHorizontalRule = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/m.test(text);
-  const bulletLines = nonEmptyLines.filter((l) => /^\s*[-*]\s+\S/.test(l) || /^\s*\d+\.\s+\S/.test(l)).length;
+  const bulletLines = nonEmptyLines.filter(
+    (l) => /^\s*[-*•◦▪]\s+\S/.test(l) || /^\s*\d+\.\s+\S/.test(l)
+  ).length;
 
   const mdScore =
     (hasFencedCode ? 3 : 0) +

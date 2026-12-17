@@ -233,4 +233,28 @@ test.describe('CSVee Canvas E2E Tests', () => {
     await expect(page.locator('text=Smart Detected Heading').first()).toBeVisible();
     await expect(page.locator('strong:has-text("Auto")')).toBeVisible();
   });
+
+  test('Excalidraw dock creates cards, toggles tools, and supports undo/redo', async ({ page }) => {
+    const initialTables = await page.locator('table').count();
+
+    // Quick-create a blank table from the dock
+    await page.locator('button[aria-label="New Blank Table"]').click();
+    await expect(page.locator('table')).toHaveCount(initialTables + 1);
+
+    // Undo removes the newly created table; Redo brings it back
+    await page.locator('button[aria-label="Undo"]').click();
+    await expect(page.locator('table')).toHaveCount(initialTables);
+
+    await page.locator('button[aria-label="Redo"]').click();
+    await expect(page.locator('table')).toHaveCount(initialTables + 1);
+
+    // Toggle Hand tool and Snap to Grid
+    const handBtn = page.locator('button[aria-label="Hand Tool"]');
+    await handBtn.click();
+    await expect(handBtn).toHaveClass(/bg-indigo-600/);
+
+    const snapBtn = page.locator('button[aria-label="Toggle Snap to Grid"]');
+    await snapBtn.click();
+    await expect(snapBtn).toHaveClass(/bg-indigo-100/);
+  });
 });

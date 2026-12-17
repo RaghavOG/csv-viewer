@@ -107,6 +107,11 @@ test.describe('Content Type Detector Unit Tests', () => {
 
     const mdWithCommas = detectContentType('- First item, with comma\n- Second item, with comma');
     expect(mdWithCommas.nodeType).toBe('markdown');
+
+    const unicodeBullets = detectContentType(
+      '1. Column Number Reordering\n• Change Column Number / Reorder:\n• In each column menu, added Position'
+    );
+    expect(unicodeBullets.nodeType).toBe('markdown');
   });
 
   test('detects TypeScript, Python, and SQL code', () => {
