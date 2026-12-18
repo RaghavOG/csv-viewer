@@ -730,9 +730,9 @@ export const Canvas: React.FC = () => {
     setSelectedNodeId(id);
   }, []);
 
-  // Start dragging a node
+  // Start dragging a node (header drag always moves the card unless Space is held for pan)
   const handleStartDragNode = (e: React.MouseEvent, node: CSVNode) => {
-    if (activeTool === 'hand' || spacePressed) return;
+    if (spacePressed) return;
     e.stopPropagation();
     setIsPanning(false);
     handleSelectNode(node.id);
@@ -1237,6 +1237,16 @@ Copenhagen,Denmark,21,PM10,9.5,75,41.9`,
         isOpen={isHelpOpen}
         onClose={() => setIsHelpOpen(false)}
       />
+
+      {/* Pan Mode Indicator */}
+      {activeTool === 'hand' && (
+        <button
+          onClick={() => setActiveTool('select')}
+          className="fixed bottom-[72px] left-1/2 -translate-x-1/2 z-40 px-3 py-1 rounded-full bg-indigo-600 text-white text-[11px] font-medium shadow-lg hover:bg-indigo-700 transition-colors"
+        >
+          Pan Canvas Mode — click or press V for Select
+        </button>
+      )}
 
       {/* Excalidraw-style Floating Bottom Dock */}
       <CanvasDock

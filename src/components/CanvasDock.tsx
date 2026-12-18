@@ -57,7 +57,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
       {/* Pointer / Hand Tools */}
       <button
         onClick={() => onSelectTool('select')}
-        title="Select Tool (V)"
+        title="Select & Move Cards (V)"
         aria-label="Select Tool"
         className={`relative p-2 rounded-xl transition-colors ${
           activeTool === 'select'
@@ -71,7 +71,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
 
       <button
         onClick={() => onSelectTool('hand')}
-        title="Hand / Pan Tool (H)"
+        title="Pan Canvas (H)"
         aria-label="Hand Tool"
         className={`relative p-2 rounded-xl transition-colors ${
           activeTool === 'hand'
